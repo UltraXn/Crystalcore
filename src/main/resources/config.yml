@@ -3,9 +3,10 @@ server-id: 'survival'
 database:
   host: '127.0.0.1'
   port: '3306'
-  name: 'your_database'
-  user: 'root'
-  password: 'password'
+  name: 'crystaltides'
+  user: 'crystaltides'
+  # Configurar contraseña en producción o inyectar mediante variables de entorno
+  password: ''
   pool:
     pool-name: 'CrystalCore-HikariPool'
     maximum-pool-size: 10
@@ -52,6 +53,17 @@ gacha:
     1002: 'tier_plata'
     1003: 'tier_oro'
 
+# Conexión saliente WebBridge hacia el backend (utiliza wss:// en producción)
+# Inyectar token mediante BRIDGE_WS_TOKEN o configurar websocket-token
+websocket-url: 'wss://api.crystaltidessmp.net'
+websocket-token: ''
+
+# Servidor WebSocket entrante (opcional, para integraciones locales)
+# El token debe configurarse obligatoriamente; si está vacío, el servidor no arrancará por seguridad
 websocket:
   port: 8887
-  secret-token: 'change_me_to_something_secure'
+  secret-token: ''
+
+# Discord Chat Webhook / Bridge opcional (dejar vacío si no se utiliza)
+discord-chat-webhook-url: ''
+discord-bridge-url: ''

@@ -20,6 +20,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 
 import java.net.URI;
@@ -30,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
+import org.bukkit.scheduler.BukkitTask;
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
 
@@ -38,6 +42,9 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
     private DatabaseModule databaseModule;
     private ProfileModule profileModule;
     private WebSocketClient wsClient;
+    private BukkitTask reconnectTask;
+    private final AtomicBoolean isProcessingQueue = new AtomicBoolean(false);
+    private volatile boolean shuttingDown = false;
 
     public WebBridgeModule(CrystalCore plugin) {
         super(plugin, "WebBridge");
@@ -45,6 +52,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
     @Override
     public void onEnable() {
+        this.shuttingDown = false;
         super.onEnable();
         this.databaseModule = plugin.getModuleManager().getModule(DatabaseModule.class);
         this.profileModule = plugin.getModuleManager().getModule(ProfileModule.class);
@@ -64,55 +72,135 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
     @Override
     public void onDisable() {
+        this.shuttingDown = true;
+        if (reconnectTask != null) {
+            reconnectTask.cancel();
+            reconnectTask = null;
+        }
         if (wsClient != null) {
             wsClient.close();
         }
         super.onDisable();
     }
 
-    private void connectWebSocket() {
-        try {
-            // Default to local dev server, should be configurable
-            String wsUrl = plugin.getConfig().getString("websocket-url", "ws://localhost:3001");
-            URI uri = new URI(wsUrl);
+    private static final Set<String> INSECURE_TOKENS = Set.of(
+        "changeme",
+        "change_me",
+        "change_me_to_something_secure",
+        "password",
+        "secret",
+        "default"
+    );
 
-            wsClient = new WebSocketClient(uri) {
+    private String resolveWebSocketToken() {
+        String envToken = System.getenv("BRIDGE_WS_TOKEN");
+        if (envToken != null && !envToken.isBlank()) {
+            String trimmed = envToken.trim();
+            if (!INSECURE_TOKENS.contains(trimmed.toLowerCase(Locale.ROOT))) {
+                return trimmed;
+            }
+        }
+        String configuredToken = plugin.getConfig().getString("websocket-token", "").trim();
+        if (!configuredToken.isEmpty() && !INSECURE_TOKENS.contains(configuredToken.toLowerCase(Locale.ROOT))) {
+            return configuredToken;
+        }
+        return "";
+    }
+
+    private void scheduleReconnect() {
+        if (shuttingDown || !plugin.isEnabled()) {
+            return;
+        }
+        if (reconnectTask != null) {
+            reconnectTask.cancel();
+        }
+        reconnectTask = new BukkitRunnable() {
+            @Override
+            public void run() {
+                reconnectTask = null;
+                if (!shuttingDown && plugin.isEnabled()) {
+                    connectWebSocket();
+                }
+            }
+        }.runTaskLater(plugin, 100L);
+    }
+
+    private void connectWebSocket() {
+        String wsUrl = plugin.getConfig().getString("websocket-url", "").trim();
+        if (wsUrl.isEmpty()) {
+            plugin.getLogger().warning(
+                    "⚠️ WebBridge outbound websocket-url not configured; operating in MySQL polling mode only (fail-closed).");
+            return;
+        }
+
+        URI uri;
+        try {
+            uri = new URI(wsUrl);
+        } catch (Exception e) {
+            plugin.getLogger().severe("❌ Invalid WebBridge websocket-url '" + wsUrl + "': " + e.getMessage());
+            return;
+        }
+
+        String scheme = uri.getScheme();
+        if (scheme == null || (!scheme.equalsIgnoreCase("wss") && !scheme.equalsIgnoreCase("ws"))) {
+            plugin.getLogger().severe("❌ Unsupported WebBridge WebSocket scheme in url '" + wsUrl
+                    + "'. Scheme must be 'wss' (or 'ws' for local testing). Refusing to connect.");
+            return;
+        }
+
+        String host = uri.getHost();
+        if ("ws".equalsIgnoreCase(scheme)) {
+            boolean isLocal = host != null && (host.equalsIgnoreCase("localhost") || host.equals("127.0.0.1") || host.equals("::1"));
+            if (!isLocal) {
+                plugin.getLogger().severe("❌ Insecure WebSocket connection (ws://) not permitted for remote host '" + host
+                        + "' in production. Use wss://. Refusing to connect.");
+                return;
+            }
+        }
+
+        String wsToken = resolveWebSocketToken();
+        if (wsToken.isEmpty()) {
+            plugin.getLogger().warning(
+                    "⚠️ WebBridge WebSocket token (BRIDGE_WS_TOKEN / websocket-token) not configured or using insecure placeholder; operating in MySQL polling mode only.");
+            return;
+        }
+
+        try {
+            Map<String, String> headers = Map.of("Authorization", "Bearer " + wsToken);
+
+            wsClient = new WebSocketClient(uri, headers) {
                 @Override
                 public void onOpen(ServerHandshake handshakedata) {
                     plugin.getLogger().info("✅ Connected to Web Bridge via WebSocket!");
-                    wsClient.send("ping"); // Handshake/Auth could go here
+                    wsClient.send("ping");
                 }
 
                 @Override
                 public void onMessage(String message) {
-                    // Check for command refresh signal
-                    if (message.contains("REFRESH_COMMANDS")) {
-                        // Use main thread scheduler to ensure sync if needed,
-                        // though checkForCommands runs async DB queries.
-                        // We run it async immediately.
+                    if (message != null && message.contains("REFRESH_COMMANDS")) {
                         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> checkForCommands());
-                    } else if ("pong".equals(message)) {
-                        // Heartbeat response
                     }
                 }
 
                 @Override
                 public void onClose(int code, String reason, boolean remote) {
-                    plugin.getLogger().warning(() -> "❌ WebSocket closed: " + reason);
-                    // Simple reconnect logic with delay
-                    new BukkitRunnable() {
-                        @Override
-                        public void run() {
-                            if (plugin.isEnabled()) {
-                                connectWebSocket();
-                            }
-                        }
-                    }.runTaskLater(plugin, 100L); // 5 seconds
+                    plugin.getLogger().warning(() -> "❌ WebSocket closed (" + code + "): " + reason);
+                    // Fail-closed on auth/policy rejection (HTTP 401/403 in reason or WS codes 1008/4001/4003) - do not spam reconnect
+                    boolean isAuthFailure = code == 1008 || code == 4001 || code == 4003 ||
+                            (reason != null && (reason.contains("401") || reason.contains("403")
+                                    || reason.toLowerCase(Locale.ROOT).contains("unauthorized")));
+
+                    if (isAuthFailure) {
+                        plugin.getLogger().severe("❌ WebBridge WebSocket connection rejected by remote due to authentication/policy violation (code "
+                                + code + ", reason: " + reason + "). Reconnection halted.");
+                        return;
+                    }
+                    scheduleReconnect();
                 }
 
                 @Override
                 public void onError(Exception ex) {
-                    plugin.getLogger().warning("WebSocket Error: " + ex.getMessage());
+                    plugin.getLogger().warning(() -> "WebBridge WebSocket Error: " + ex.getMessage());
                 }
             };
 
@@ -380,7 +468,21 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         }.runTaskTimerAsynchronously(plugin, 100L, 200L);
     }
 
+    private boolean claimCommand(Connection conn, int id) throws SQLException {
+        try (PreparedStatement psClaim = conn.prepareStatement(
+                "UPDATE web_pending_commands SET executed = TRUE, executed_at = CURRENT_TIMESTAMP WHERE id = ? AND executed = FALSE")) {
+            psClaim.setInt(1, id);
+            return psClaim.executeUpdate() == 1;
+        }
+    }
+
     private void checkForCommands() {
+        if (databaseModule == null) {
+            return;
+        }
+        if (!isProcessingQueue.compareAndSet(false, true)) {
+            return;
+        }
         try (Connection conn = databaseModule.getConnection();
                 PreparedStatement psSelection = conn.prepareStatement(
                         "SELECT id, command FROM web_pending_commands WHERE executed = FALSE ORDER BY created_at ASC LIMIT 5");
@@ -390,20 +492,29 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
                 int id = rs.getInt("id");
                 String cmd = rs.getString("command");
 
-                Bukkit.getScheduler().runTask(plugin, () -> {
-                    plugin.getLogger().info("⚡ Executing web command: " + cmd);
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
-                    markCommandAsExecuted(id);
-                });
+                if (claimCommand(conn, id)) {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        plugin.getLogger().info("⚡ Executing web command: " + cmd);
+                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+                    });
+                }
             }
         } catch (SQLException e) {
             plugin.getLogger().log(Level.WARNING, "Error querying command queue", e);
+        } finally {
+            isProcessingQueue.set(false);
         }
     }
 
     @SuppressWarnings("deprecation")
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerChat(AsyncPlayerChatEvent event) {
+        String webhookUrl = plugin.getConfig().getString("discord-chat-webhook-url", "").trim();
+        String bridgeUrl = plugin.getConfig().getString("discord-bridge-url", "").trim();
+        if (webhookUrl.isEmpty() && bridgeUrl.isEmpty()) {
+            return;
+        }
+
         final Player player = event.getPlayer();
         final String playerName = player.getName();
         final String messageText = event.getMessage();
@@ -438,14 +549,18 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
     }
 
     private void sendChatToDiscordBridge(String playerName, String avatarSkin, String messageText) {
-        String webhookUrl = plugin.getConfig().getString("discord-chat-webhook-url", "");
-        String bridgeUrl = plugin.getConfig().getString("discord-bridge-url", "http://localhost:3002/chat/bridge");
+        String webhookUrl = plugin.getConfig().getString("discord-chat-webhook-url", "").trim();
+        String bridgeUrl = plugin.getConfig().getString("discord-bridge-url", "").trim();
+
+        if (webhookUrl.isEmpty() && bridgeUrl.isEmpty()) {
+            return;
+        }
 
         String jsonPayload;
         String targetUrl;
 
-        if (webhookUrl != null && !webhookUrl.trim().isEmpty()) {
-            targetUrl = webhookUrl.trim();
+        if (!webhookUrl.isEmpty()) {
+            targetUrl = webhookUrl;
             jsonPayload = String.format(
                 "{\"username\": \"%s\", \"avatar_url\": \"https://mc-heads.net/avatar/%s\", \"content\": \"%s\"}",
                 escapeJson(playerName),
@@ -494,19 +609,6 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
                     .replace("\n", "\\n")
                     .replace("\r", "\\r")
                     .replace("\t", "\\t");
-    }
-
-    private void markCommandAsExecuted(int id) {
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            try (Connection conn = databaseModule.getConnection();
-                    PreparedStatement ps = conn.prepareStatement(
-                            "UPDATE web_pending_commands SET executed = TRUE, executed_at = CURRENT_TIMESTAMP WHERE id = ?")) {
-                ps.setInt(1, id);
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Failed to mark command {0} as executed", id);
-            }
-        });
     }
 
     // Inner class for PAPI

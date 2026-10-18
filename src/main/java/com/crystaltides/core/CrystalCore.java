@@ -113,8 +113,8 @@ public class CrystalCore extends JavaPlugin {
 
         String wsToken = getConfig().getString("websocket.secret-token", "");
         if (wsToken.isEmpty() || "change_me_to_something_secure".equals(wsToken) || "changeme".equals(wsToken)) {
-            getLogger().severe("§c[SECURITY] WebSocket secret-token is set to the default value! "
-                    + "Please change it in config.yml to a secure, random string.");
+            getLogger().warning("§e[SECURITY] WebSocket secret-token is unset or using a default placeholder. "
+                    + "Inbound WebSocket server will remain safely disabled.");
         }
     }
 

@@ -4,7 +4,20 @@ import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.api.CrystalModule;
 import com.crystaltides.core.network.CrystalWebSocketServer;
 
+import java.util.Locale;
+import java.util.Set;
+
 public class WebSocketModule extends CrystalModule {
+
+    private static final Set<String> INSECURE_PLACEHOLDERS = Set.of(
+        "changeme",
+        "change_me",
+        "change_me_to_something_secure",
+        "password",
+        "secret",
+        "default",
+        "admin"
+    );
 
     private CrystalWebSocketServer server;
 
@@ -15,17 +28,24 @@ public class WebSocketModule extends CrystalModule {
     @Override
     public void onEnable() {
         int port = plugin.getConfig().getInt("websocket.port", 8887);
-        String secret = plugin.getConfig().getString("websocket.secret-token", "changeme");
+        String envSecret = System.getenv("WEBSOCKET_SECRET_TOKEN");
+        String secret = (envSecret != null && !envSecret.isBlank())
+                ? envSecret.trim()
+                : plugin.getConfig().getString("websocket.secret-token", "").trim();
 
-        if (secret == null || secret.isEmpty() || "change_me_to_something_secure".equals(secret) || "changeme".equals(secret)) {
-            plugin.getLogger().severe("§c[SECURITY] WebSocket secret-token is set to the default value! "
-                    + "Please change it in config.yml to a secure, random string.");
-            plugin.getLogger().warning("§e[SECURITY] Using default WebSocket secret is a security risk. "
-                    + "The WebSocket server will still start but unauthorized access is likely.");
+        if (secret.isBlank() || INSECURE_PLACEHOLDERS.contains(secret.toLowerCase(Locale.ROOT))) {
+            plugin.getLogger().severe("§c[SECURITY] WebSocket secret-token is unset or uses an insecure placeholder! "
+                    + "Refusing to start inbound WebSocket server on port " + port + ". Set a strong secret in config.yml or WEBSOCKET_SECRET_TOKEN.");
+            return;
         }
 
-        server = new CrystalWebSocketServer(plugin, port, secret);
-        server.start();
+        try {
+            server = new CrystalWebSocketServer(plugin, port, secret);
+            server.start();
+        } catch (Exception e) {
+            plugin.getLogger().severe("§cFailed to start inbound WebSocket server on port " + port + ": " + e.getMessage());
+            return;
+        }
 
         super.onEnable();
     }

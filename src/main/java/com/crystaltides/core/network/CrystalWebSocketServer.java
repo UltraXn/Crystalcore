@@ -7,6 +7,7 @@ import org.java_websocket.server.WebSocketServer;
 import net.kyori.adventure.text.Component;
 
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Set;
 import java.util.logging.Level;
@@ -22,13 +23,24 @@ public class CrystalWebSocketServer extends WebSocketServer {
 
     public CrystalWebSocketServer(CrystalCore plugin, int port, String expectedToken) {
         super(new InetSocketAddress(port));
+        if (expectedToken == null || expectedToken.isBlank()) {
+            throw new IllegalArgumentException("Expected token cannot be null or blank");
+        }
         this.plugin = plugin;
-        this.expectedToken = expectedToken;
+        this.expectedToken = expectedToken.trim();
     }
 
     private boolean isAuthorized(String token) {
-        if (token == null || expectedToken == null) return false;
-        return MessageDigest.isEqual(token.getBytes(), expectedToken.getBytes());
+        if (token == null || token.isBlank() || expectedToken == null || expectedToken.isBlank()) {
+            return false;
+        }
+        String normalized = token.trim();
+        if (normalized.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            normalized = normalized.substring(7).trim();
+        }
+        return MessageDigest.isEqual(
+                normalized.getBytes(StandardCharsets.UTF_8),
+                expectedToken.getBytes(StandardCharsets.UTF_8));
     }
 
     @Override
