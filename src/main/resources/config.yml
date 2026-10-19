@@ -64,6 +64,15 @@ websocket:
   port: 8887
   secret-token: ''
 
+# Exportador Prometheus (experimental, apagado por defecto). Escucha solo en loopback:
+# Prometheus lo lee a través del túnel frp (proxy "crystalcore-metrics" en frpc.toml).
+# El token (mínimo 32 caracteres) es obligatorio; también puede venir de METRICS_BEARER_TOKEN.
+metrics:
+  enabled: false
+  bind-address: '127.0.0.1'
+  port: 9225
+  token: ''
+
 # Discord Chat Webhook / Bridge opcional (dejar vacío si no se utiliza)
 discord-chat-webhook-url: ''
 discord-bridge-url: ''

@@ -21,6 +21,7 @@ import com.crystaltides.core.modules.AIEventStreamModule;
 import com.crystaltides.core.modules.MarketplaceModule;
 import com.crystaltides.core.modules.BossTelemetryModule;
 import com.crystaltides.core.modules.DungeonSpeedrunModule;
+import com.crystaltides.core.modules.MetricsModule;
 import com.crystaltides.core.commands.MisionesCommand;
 import com.crystaltides.core.commands.BolsaCommand;
 import com.crystaltides.core.commands.SpeedrunCommand;
@@ -61,6 +62,7 @@ public class CrystalCore extends JavaPlugin {
         moduleManager.registerModule(new MarketplaceModule(this));
         moduleManager.registerModule(new BossTelemetryModule(this));
         moduleManager.registerModule(new DungeonSpeedrunModule(this));
+        moduleManager.registerModule(new MetricsModule(this));
 
         // Enable Modules
         moduleManager.enableModules();
