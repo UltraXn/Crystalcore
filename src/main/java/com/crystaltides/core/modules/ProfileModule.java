@@ -38,18 +38,16 @@ public class ProfileModule extends CrystalModule {
         this.databaseModule = plugin.getModuleManager().getModule(DatabaseModule.class);
         this.redisModule = plugin.getModuleManager().getModule(RedisModule.class);
         
-        plugin.getServer().getPluginManager().registerEvents(this, plugin);
-
         if (databaseModule == null) {
             plugin.getLogger().severe("ProfileModule requires DatabaseModule, but it's not loaded!");
         }
         
         // Push stats to Redis every 60 seconds
-        plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () -> {
+        trackTask(plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () -> {
             for (CrystalProfile profile : profiles.values()) {
                 pushToRedis(profile);
             }
-        }, 1200L, 1200L); // 60s delay, 60s period
+        }, 1200L, 1200L)); // 60s delay, 60s period
     }
 
     @Override

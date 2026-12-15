@@ -2,6 +2,7 @@ package com.crystaltides.core.modules;
 
 import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.api.CrystalModule;
+import com.crystaltides.core.bridge.WebCommandPolicy;
 import com.crystaltides.core.profile.CrystalProfile;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
@@ -19,6 +20,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -39,12 +41,14 @@ import org.java_websocket.handshake.ServerHandshake;
 
 public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
+    private static final SecureRandom LINK_RANDOM = new SecureRandom();
     private DatabaseModule databaseModule;
     private ProfileModule profileModule;
     private WebSocketClient wsClient;
     private BukkitTask reconnectTask;
     private final AtomicBoolean isProcessingQueue = new AtomicBoolean(false);
     private volatile boolean shuttingDown = false;
+    private volatile WebCommandPolicy commandPolicy;
 
     public WebBridgeModule(CrystalCore plugin) {
         super(plugin, "WebBridge");
@@ -56,10 +60,15 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         super.onEnable();
         this.databaseModule = plugin.getModuleManager().getModule(DatabaseModule.class);
         this.profileModule = plugin.getModuleManager().getModule(ProfileModule.class);
+        String commandSecret = System.getenv("WEBBRIDGE_COMMAND_SECRET");
+        if (commandSecret == null || commandSecret.isEmpty()) {
+            commandSecret = plugin.getConfig().getString("webbridge.command-hmac-secret", "");
+        }
+        commandPolicy = new WebCommandPolicy(
+                Set.copyOf(plugin.getConfig().getStringList("webbridge.command-allowlist")), commandSecret);
 
         plugin.getCommand("link").setExecutor(this);
         plugin.getCommand("unlink").setExecutor(this);
-        plugin.getServer().getPluginManager().registerEvents(this, plugin);
 
         if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
             new CrystalCoreExpansion(plugin).register();
@@ -237,29 +246,40 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
     private void handleLinkCode(Player player, String code) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             try (Connection conn = databaseModule.getConnection()) {
+                conn.setAutoCommit(false);
                 String source;
                 String sourceId;
 
                 try (PreparedStatement stmt = conn
-                        .prepareStatement("SELECT source, source_id, expires_at FROM universal_links WHERE code = ?")) {
+                        .prepareStatement("SELECT source, source_id, expires_at FROM universal_links WHERE code = ? FOR UPDATE")) {
                     stmt.setString(1, code.toUpperCase(Locale.ROOT));
                     try (ResultSet rs = stmt.executeQuery()) {
                         if (rs.next()) {
                             if (System.currentTimeMillis() > rs.getLong("expires_at")) {
+                                conn.rollback();
                                 player.sendMessage("§cCódigo expirado.");
                                 return;
                             }
                             source = rs.getString("source");
                             sourceId = rs.getString("source_id");
                         } else {
+                            conn.rollback();
                             player.sendMessage("§cCódigo inválido.");
                             return;
                         }
                     }
                 }
 
-                if (source != null && sourceId != null) {
+                if (sourceId != null && (SOURCE_WEB.equalsIgnoreCase(source) || SOURCE_DISCORD.equalsIgnoreCase(source))) {
                     processLinkAttempt(player, conn, source, sourceId, code);
+                    conn.commit();
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        updateProfileOnLink(player, source, sourceId);
+                        player.sendMessage("§a¡Cuenta vinculada con " + source + " exitosamente!");
+                    });
+                } else {
+                    conn.rollback();
+                    player.sendMessage("§cCódigo inválido.");
                 }
             } catch (SQLException e) {
                 player.sendMessage("§cError de base de datos durante el enlace.");
@@ -278,7 +298,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         String playerName = player.getName();
 
         cleanPreviousLinks(conn, source, sourceId, uuidStr);
-        executeLinkInsert(player, conn, source, sourceId, code, uuidStr, playerName);
+        executeLinkInsert(conn, source, sourceId, code, uuidStr, playerName);
     }
 
     private void cleanPreviousLinks(Connection conn, String source, String sourceId, String uuidStr) throws SQLException {
@@ -333,7 +353,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         }
     }
 
-    private void executeLinkInsert(Player player, Connection conn, String source, String sourceId, String code,
+    private void executeLinkInsert(Connection conn, String source, String sourceId, String code,
             String uuidStr, String playerName) throws SQLException {
         String query = getLinkInsertQuery(source);
         if (query.isEmpty()) {
@@ -353,10 +373,6 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
                 cleanupEmpty.executeUpdate();
             }
 
-            Bukkit.getScheduler().runTask(plugin, () -> updateProfileOnLink(player, source, sourceId));
-
-            player.sendMessage("§a¡Cuenta vinculada con " + source + " exitosamente!");
-
             try (PreparedStatement cleanupCode = conn
                     .prepareStatement("DELETE FROM universal_links WHERE code = ?")) {
                 cleanupCode.setString(1, code.toUpperCase(Locale.ROOT));
@@ -369,23 +385,20 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             String chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
             StringBuilder code = new StringBuilder();
-            java.util.concurrent.ThreadLocalRandom rnd = java.util.concurrent.ThreadLocalRandom.current();
             for (int i = 0; i < 6; i++) {
-                code.append(chars.charAt(rnd.nextInt(chars.length())));
+                code.append(chars.charAt(LINK_RANDOM.nextInt(chars.length())));
             }
 
             long expiresAt = System.currentTimeMillis() + (15 * 60 * 1000); // 15 min
 
             try (Connection conn = databaseModule.getConnection();
                     PreparedStatement stmt = conn.prepareStatement(
-                            "INSERT INTO universal_links (code, source, source_id, player_name, expires_at) VALUES (?, ?, ?, ?, ?) "
-                                    + "ON DUPLICATE KEY UPDATE expires_at = ?")) {
+                            "INSERT INTO universal_links (code, source, source_id, player_name, expires_at) VALUES (?, ?, ?, ?, ?)")) {
                 stmt.setString(1, code.toString());
                 stmt.setString(2, "minecraft");
                 stmt.setString(3, player.getUniqueId().toString());
                 stmt.setString(4, player.getName());
                 stmt.setLong(5, expiresAt);
-                stmt.setLong(6, expiresAt);
                 stmt.executeUpdate();
 
                 String codeStr = code.toString();
@@ -441,7 +454,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
     private void startCleanupTask() {
         long interval = 20L * 60 * 30; // 30 minutes
-        new BukkitRunnable() {
+        trackTask(new BukkitRunnable() {
             @Override
             public void run() {
                 try (Connection conn = databaseModule.getConnection();
@@ -453,19 +466,19 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
                     // Ignore if db is closing during shutdown
                 }
             }
-        }.runTaskTimerAsynchronously(plugin, interval, interval);
+        }.runTaskTimerAsynchronously(plugin, interval, interval));
     }
 
     private void startCommandQueueTask() {
         // Reduced polling frequency significantly since we use WebSockets (Backup
         // polling)
         // 200 ticks = 10 seconds (vs 2s before)
-        new BukkitRunnable() {
+        trackTask(new BukkitRunnable() {
             @Override
             public void run() {
                 checkForCommands();
             }
-        }.runTaskTimerAsynchronously(plugin, 100L, 200L);
+        }.runTaskTimerAsynchronously(plugin, 100L, 200L));
     }
 
     private boolean claimCommand(Connection conn, int id) throws SQLException {
@@ -477,7 +490,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
     }
 
     private void checkForCommands() {
-        if (databaseModule == null) {
+        if (databaseModule == null || shuttingDown || !isEnabled()) {
             return;
         }
         if (!isProcessingQueue.compareAndSet(false, true)) {
@@ -490,12 +503,23 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
             while (rs.next()) {
                 int id = rs.getInt("id");
-                String cmd = rs.getString("command");
-
+                var command = commandPolicy.authorize(rs.getString("command"));
                 if (claimCommand(conn, id)) {
+                    if (command.isEmpty()) {
+                        plugin.getLogger().warning("Rejected web queue entry #" + id);
+                        continue;
+                    }
+                    String acceptedCommand = command.get();
                     Bukkit.getScheduler().runTask(plugin, () -> {
-                        plugin.getLogger().info("⚡ Executing web command: " + cmd);
-                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+                        if (shuttingDown || !isEnabled()) return;
+                        try {
+                            if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), acceptedCommand)) {
+                                plugin.getLogger().warning("Unable to dispatch web queue entry #" + id);
+                            }
+                        } catch (RuntimeException exception) {
+                            plugin.getLogger().warning("Dispatch failed for web queue entry #" + id
+                                    + " (" + exception.getClass().getSimpleName() + ")");
+                        }
                     });
                 }
             }

@@ -1,4 +1,8 @@
 server-id: 'survival'
+language: 'es'
+
+messages:
+  prefix: '§b§l[CrystalCore] §8» §7'
 
 database:
   host: '127.0.0.1'
@@ -35,16 +39,23 @@ redis:
   timeout: 2000
 
 # Polling interval in ticks (20 ticks = 1 second)
-polling-interval: 40
+polling-interval: 200
 
 modules:
-  DatabaseModule: true
-  Profiles: true
-  WebBridgeModule: true
+  Database: true
+  Redis: true
   BancoBridge: true
   StaffStatus: true
   GachaScanner: true
   WebSocket: true
+  Profiles: true
+  WebBridge: true
+  DuelModule: true
+  AIEventStream: true
+  Marketplace: true
+  BossTelemetry: true
+  DungeonSpeedrun: true
+  Metrics: false
 
 gacha:
   # Map CustomModelData to Tier ID
@@ -53,14 +64,52 @@ gacha:
     1002: 'tier_plata'
     1003: 'tier_oro'
 
+# Supabase REST API (configurar explícitamente en producción o vía variables SUPABASE_URL / SUPABASE_SERVICE_KEY)
+supabase:
+  url: ''
+  service-key: ''
+
 # Conexión saliente WebBridge hacia el backend (utiliza wss:// en producción)
 # Inyectar token mediante BRIDGE_WS_TOKEN o configurar websocket-token
 websocket-url: 'wss://api.crystaltidessmp.net'
 websocket-token: ''
 
+# Seguridad para ejecución de comandos web desde web_pending_commands
+webbridge:
+  command-allowlist:
+    - 'say'
+    - 'broadcast'
+    - 'tell'
+    - 'msg'
+    - 'tellraw'
+    - 'title'
+    - 'list'
+    - 'time'
+    - 'weather'
+    - 'kick'
+    - 'ban'
+    - 'ban-ip'
+    - 'tempban'
+    - 'pardon'
+    - 'pardon-ip'
+    - 'unban'
+    - 'mute'
+    - 'tempmute'
+    - 'unmute'
+    - 'warn'
+    - 'whitelist'
+    - 'eco'
+    - 'give'
+    - 'xp'
+    - 'crystalcore'
+  # Secreto HMAC-SHA256 opcional (o WEBBRIDGE_COMMAND_SECRET) para verificar firmas '<hex_hmac>:<command>'
+  command-hmac-secret: ''
+  allow-local-http: false
+
 # Servidor WebSocket entrante (opcional, para integraciones locales)
-# El token debe configurarse obligatoriamente; si está vacío, el servidor no arrancará por seguridad
+# El token (mínimo 32 caracteres) es obligatorio; si está vacío, el servidor no arrancará por seguridad
 websocket:
+  bind-address: '127.0.0.1'
   port: 8887
   secret-token: ''
 
@@ -76,3 +125,4 @@ metrics:
 # Discord Chat Webhook / Bridge opcional (dejar vacío si no se utiliza)
 discord-chat-webhook-url: ''
 discord-bridge-url: ''
+discord-bridge-token: ''
