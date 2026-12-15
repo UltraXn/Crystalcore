@@ -2,13 +2,15 @@ package com.crystaltides.core.managers;
 
 import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.api.CrystalModule;
-import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class ModuleManager {
 
     private final CrystalCore plugin;
-    private final Map<String, CrystalModule> modules = new HashMap<>();
+    private final Map<String, CrystalModule> modules = new LinkedHashMap<>();
 
     public ModuleManager(CrystalCore plugin) {
         this.plugin = plugin;
@@ -32,7 +34,9 @@ public class ModuleManager {
     }
 
     public void disableModules() {
-        for (CrystalModule module : modules.values()) {
+        var shutdownOrder = new ArrayList<>(modules.values());
+        Collections.reverse(shutdownOrder);
+        for (CrystalModule module : shutdownOrder) {
             if (module.isEnabled()) {
                 try {
                     module.onDisable();
