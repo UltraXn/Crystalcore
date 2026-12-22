@@ -10,13 +10,14 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
-import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Runs against a disposable MySQL. CI always provides one through CT_TEST_JDBC. */
 @EnabledIfEnvironmentVariable(named = "CT_TEST_JDBC", matches = "jdbc:mysql:.*")
@@ -68,7 +69,7 @@ class LinkedBalanceTest {
     void balanceFollowsTheWebUser() throws SQLException {
         account(first, alice, 500);
         execute("UPDATE linked_accounts SET unlocked_tiers = '[\"ultra\"]' WHERE minecraft_uuid = ?", first.toString());
-        assertEquals(500, link(alice, second));
+        link(alice, second);
         assertEquals(500, balance(second));
         assertEquals("[\"ultra\"]", text("SELECT unlocked_tiers" + BY_ACCOUNT, second.toString()));
         assertEquals(0, balance(first));
@@ -94,8 +95,8 @@ class LinkedBalanceTest {
     void unlinkAndLinkAgain() throws SQLException {
         account(first, alice, 500);
         execute("UPDATE linked_accounts SET blocks_mined = 9 WHERE minecraft_uuid = ?", first.toString());
-        assertEquals(OptionalLong.of(0), balances.unlink(first));
-        assertEquals(OptionalLong.empty(), balances.unlink(first));
+        assertTrue(balances.unlink(first));
+        assertFalse(balances.unlink(first));
         assertEquals(0, balance(first));
         assertEquals("9", text("SELECT blocks_mined" + BY_ACCOUNT, first.toString()));
         assertEquals("500/false", handoff(alice));
@@ -124,7 +125,7 @@ class LinkedBalanceTest {
         account(first, null, 40);
         execute("UPDATE linked_accounts SET discord_id = ? WHERE minecraft_uuid = ?",
                 first.toString().substring(0, 18), first.toString());
-        assertEquals(OptionalLong.of(40), balances.unlink(first));
+        assertTrue(balances.unlink(first));
         assertEquals(40, balance(first));
     }
 
@@ -170,12 +171,48 @@ class LinkedBalanceTest {
                 var start = new CyclicBarrier(2);
                 var results = List.of(one, other).stream().map(user -> executor.submit(() -> {
                     start.await();
-                    return readCommitted.transaction(conn -> LinkedBalance.linkWeb(conn, user, claimed, "Player"));
+                    return readCommitted.transaction(conn -> {
+                        LinkedBalance.linkWeb(conn, user, claimed, "Player");
+                        return null;
+                    });
                 })).toList();
                 for (var result : results) result.get();
                 assertEquals(250, coins(one));
                 assertEquals(70, coins(other));
             }
+        }
+    }
+
+    @Test
+    @DisplayName("Dos códigos del mismo usuario canjeados a la vez conservan saldo, niveles y Discord")
+    void concurrentLinksOfTheSameUser() throws Exception {
+        String busy = "a" + UUID.randomUUID().toString().substring(1);
+        String existing = "b" + UUID.randomUUID().toString().substring(1);
+        String missing = "c" + UUID.randomUUID().toString().substring(1);
+        for (String destination : List.of(busy, existing, missing)) {
+            execute("DELETE FROM linked_accounts");
+            execute("INSERT INTO linked_accounts (minecraft_uuid, web_user_id, discord_id, gacha_balance, unlocked_tiers) "
+                    + "VALUES (?, ?, '111', 500, '[\"ultra\"]')", "f" + first.toString().substring(1), alice);
+            execute("INSERT INTO linked_accounts (minecraft_uuid) VALUES (?)", busy);
+            execute("INSERT INTO linked_accounts (minecraft_uuid, gacha_balance) VALUES (?, 20)", existing);
+            try (var executor = Executors.newFixedThreadPool(2); Connection blocker = connect()) {
+                blocker.setAutoCommit(false);
+                try (var lock = blocker.prepareStatement("SELECT 1 FROM linked_accounts WHERE minecraft_uuid = ? FOR UPDATE")) {
+                    lock.setString(1, busy);
+                    lock.executeQuery();
+                }
+                var one = executor.submit(() -> link(alice, busy));
+                Thread.sleep(300); // The first link holds the user's row and waits for the account.
+                var other = executor.submit(() -> link(alice, destination));
+                Thread.sleep(300);
+                blocker.commit();
+                one.get();
+                other.get();
+            }
+            assertEquals(destination.equals(existing) ? "520/111/[\"ultra\"]" : "500/111/[\"ultra\"]",
+                    text("SELECT CONCAT_WS('/', gacha_balance, discord_id, unlocked_tiers) FROM linked_accounts "
+                            + "WHERE web_user_id = ?", alice), destination);
+            assertEquals("none", handoff(alice));
         }
     }
 
@@ -185,8 +222,15 @@ class LinkedBalanceTest {
         return ("none".equals(linked) ? 0 : Long.parseLong(linked)) + ("none".equals(pending) ? 0 : Long.parseLong(pending));
     }
 
-    private long link(String webUser, UUID account) throws SQLException {
-        return balances.transaction(conn -> LinkedBalance.linkWeb(conn, webUser, account.toString(), "Player"));
+    private void link(String webUser, UUID account) throws SQLException {
+        link(webUser, account.toString());
+    }
+
+    private Void link(String webUser, String account) throws SQLException {
+        return balances.transaction(conn -> {
+            LinkedBalance.linkWeb(conn, webUser, account, "Player");
+            return null;
+        });
     }
 
     private void account(UUID id, String webUser, long coins) throws SQLException {

@@ -4,8 +4,6 @@ import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.modules.MarketplaceModule;
 import com.crystaltides.core.modules.MarketplaceModule.MarketItem;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.event.ClickEvent;
-import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.command.Command;
@@ -91,19 +89,12 @@ public class BolsaCommand implements CommandExecutor, TabCompleter {
         player.sendMessage(Component.text("══════════ ", NamedTextColor.DARK_AQUA)
                 .append(Component.text("📈 BOLSA DE RECURSOS CRYSTALTIDES", NamedTextColor.GOLD, TextDecoration.BOLD))
                 .append(Component.text(" ══════════", NamedTextColor.DARK_AQUA)));
-        player.sendMessage(Component.text("Los precios fluctúan según la oferta y demanda de los jugadores.", NamedTextColor.GRAY));
+        player.sendMessage(Component.text("Compras y ventas en pausa. Los precios son solo informativos.", NamedTextColor.GRAY));
 
         for (MarketItem item : market.getCatalog().values()) {
             Component line = Component.text("• ", NamedTextColor.DARK_GRAY)
                     .append(Component.text(item.getDisplayName() + " ", NamedTextColor.WHITE, TextDecoration.BOLD))
-                    .append(Component.text(String.format(Locale.US, "[%.2f KC] ", item.getCurrentPrice()), NamedTextColor.GOLD))
-                    .append(Component.text("[VENDER]", NamedTextColor.GREEN, TextDecoration.BOLD)
-                            .hoverEvent(HoverEvent.showText(Component.text("Click para vender 1x " + item.getDisplayName())))
-                            .clickEvent(ClickEvent.runCommand("/bolsa sell " + item.getId() + " 1")))
-                    .append(Component.text(" "))
-                    .append(Component.text("[COMPRAR]", NamedTextColor.AQUA, TextDecoration.BOLD)
-                            .hoverEvent(HoverEvent.showText(Component.text("Click para comprar 1x " + item.getDisplayName())))
-                            .clickEvent(ClickEvent.runCommand("/bolsa buy " + item.getId() + " 1")));
+                    .append(Component.text(String.format(Locale.US, "[%.2f KC] ", item.getCurrentPrice()), NamedTextColor.GOLD));
             player.sendMessage(line);
         }
         player.sendMessage(Component.text("═══════════════════════════════════════════", NamedTextColor.DARK_AQUA));
@@ -112,20 +103,8 @@ public class BolsaCommand implements CommandExecutor, TabCompleter {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> suggestions = new ArrayList<>();
-        MarketplaceModule market = plugin.getModuleManager().getModule(MarketplaceModule.class);
-
         if (args.length == 1) {
             suggestions.add("ver");
-            suggestions.add("sell");
-            suggestions.add("buy");
-        } else if (args.length == 2 && ("sell".equalsIgnoreCase(args[0]) || "buy".equalsIgnoreCase(args[0]))) {
-            if (market != null) {
-                suggestions.addAll(market.getCatalog().keySet());
-            }
-        } else if (args.length == 3) {
-            suggestions.add("1");
-            suggestions.add("16");
-            suggestions.add("64");
         }
         return suggestions;
     }

@@ -5,7 +5,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.LinkedHashSet;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 
@@ -45,6 +44,7 @@ final class LinkedBalance {
     private record Account(String minecraftUuid, String webUserId, String discordId, String discordTag, long balance,
             String unlockedTiers) {}
 
+    private static final int DUPLICATE_KEY = 1062;
     private static final int DEADLOCK = 1213;
     private static final int ATTEMPTS = 3;
 
@@ -55,21 +55,20 @@ final class LinkedBalance {
     }
 
     /**
-     * Links the Minecraft account to the web user inside the caller's transaction and returns the
-     * balance of the account. The web user's coins, tiers and Discord follow them, as on the website,
-     * and the coins of a previous owner of the account stay with that owner.
+     * Links the Minecraft account to the web user inside the caller's transaction. The web user's coins,
+     * tiers and Discord follow them, as on the website, and the coins of a previous owner of the account
+     * stay with that owner.
      */
-    static long linkWeb(Connection conn, String webUserId, String minecraftUuid, String playerName)
+    static void linkWeb(Connection conn, String webUserId, String minecraftUuid, String playerName)
             throws SQLException {
         // Same lock order as the website: the web user's row first, then the Minecraft account.
         Account current = lock(conn, "WHERE web_user_id = ? FOR UPDATE", webUserId);
         Account target = lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid);
-        // The database compares ids ignoring case, so compare the stored ones.
-        if (current != null && target != null && target.webUserId() != null
-                && target.webUserId().equals(current.webUserId())) {
+        // Already theirs, maybe since another link finished while this one waited for the account.
+        if (target != null && webUserId.equalsIgnoreCase(target.webUserId())) {
             update(conn, "UPDATE linked_accounts SET minecraft_name = ? WHERE minecraft_uuid = ?",
                     playerName, minecraftUuid);
-            return current.balance();
+            return;
         }
 
         // What is on an account without a web user belongs to the Minecraft account being linked.
@@ -84,26 +83,23 @@ final class LinkedBalance {
         String tiers = mergeTiers(own == null ? null : own.unlockedTiers(),
                 current == null ? null : current.unlockedTiers());
         Account discord = current != null && current.discordId() != null ? current : own;
-        update(conn, "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, web_user_id, discord_id, discord_tag, "
-                + "gacha_balance, unlocked_tiers) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE "
-                + "minecraft_name = VALUES(minecraft_name), web_user_id = VALUES(web_user_id), "
-                + "discord_id = VALUES(discord_id), discord_tag = VALUES(discord_tag), "
-                + "gacha_balance = VALUES(gacha_balance), unlocked_tiers = VALUES(unlocked_tiers)",
-                minecraftUuid, playerName, webUserId, discord == null ? null : discord.discordId(),
-                discord == null ? null : discord.discordTag(), balance, tiers);
+        // Not an upsert: a duplicate web user means another link won, and it must not touch that row.
+        update(conn, target == null
+                ? "INSERT INTO linked_accounts (minecraft_name, web_user_id, discord_id, discord_tag, gacha_balance, "
+                        + "unlocked_tiers, minecraft_uuid) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                : "UPDATE linked_accounts SET minecraft_name = ?, web_user_id = ?, discord_id = ?, discord_tag = ?, "
+                        + "gacha_balance = ?, unlocked_tiers = ? WHERE minecraft_uuid = ?",
+                playerName, webUserId, discord == null ? null : discord.discordId(),
+                discord == null ? null : discord.discordTag(), balance, tiers, minecraftUuid);
         if (current == null) collect(conn, webUserId, minecraftUuid);
-        return lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid).balance();
     }
 
-    /**
-     * Removes the web and Discord links, keeping the row and its stats. Returns the coins that stay with
-     * the Minecraft account, or empty if there was no link.
-     */
-    OptionalLong unlink(UUID minecraftUuid) throws SQLException {
+    /** Removes the web and Discord links, keeping the row and its stats. False if there was no link. */
+    boolean unlink(UUID minecraftUuid) throws SQLException {
         return transaction(conn -> {
             Account account = lock(conn, "WHERE minecraft_uuid = ? AND (web_user_id IS NOT NULL OR discord_id IS NOT NULL) "
                     + "FOR UPDATE", minecraftUuid.toString());
-            if (account == null) return OptionalLong.empty();
+            if (account == null) return false;
             if (account.webUserId() != null) {
                 handOff(conn, account.webUserId(), account.balance());
                 update(conn, "UPDATE linked_accounts SET gacha_balance = 0, unlocked_tiers = NULL WHERE minecraft_uuid = ?",
@@ -111,7 +107,7 @@ final class LinkedBalance {
             }
             update(conn, "UPDATE linked_accounts SET web_user_id = NULL, discord_id = NULL, discord_tag = NULL "
                     + "WHERE minecraft_uuid = ?", minecraftUuid.toString());
-            return OptionalLong.of(account.webUserId() == null ? account.balance() : 0);
+            return true;
         });
     }
 
@@ -163,13 +159,14 @@ final class LinkedBalance {
         }
     }
 
-    /** Runs the whole operation again after a deadlock, so it must not have effects outside the database. */
+    /** Runs the whole operation again if a concurrent one won, so it must not have effects outside the database. */
     <T> T transaction(Transaction<T> operation) throws SQLException {
         for (int attempt = 1; ; attempt++) {
             try {
                 return attempt(operation);
             } catch (SQLException error) {
-                if (error.getErrorCode() != DEADLOCK || attempt == ATTEMPTS) throw error;
+                boolean lostRace = error.getErrorCode() == DEADLOCK || error.getErrorCode() == DUPLICATE_KEY;
+                if (!lostRace || attempt == ATTEMPTS) throw error;
             }
         }
     }

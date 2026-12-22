@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
 
 public class ProfileModule extends CrystalModule {
 
@@ -182,14 +183,10 @@ public class ProfileModule extends CrystalModule {
             ps.setString(1, uuid.toString());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    profile.setDiscordId(rs.getString("discord_id"));
-                    profile.setWebUserId(rs.getString("web_user_id"));
-                    // The row outlives /unlink to keep the stats and coins of the Minecraft account.
-                    profile.setLinked(profile.getDiscordId() != null || profile.getWebUserId() != null);
+                    applyLink(profile, rs);
                     profile.setBlocksMined(rs.getInt("blocks_mined"));
                     profile.setKills(rs.getInt("kills"));
                     profile.setDeaths(rs.getInt("deaths"));
-                    profile.setKillucoins(rs.getLong("gacha_balance"));
                 }
             }
         } catch (SQLException e) {
@@ -203,6 +200,33 @@ public class ProfileModule extends CrystalModule {
         }
 
         return profile;
+    }
+
+    private static void applyLink(CrystalProfile profile, ResultSet row) throws SQLException {
+        profile.setDiscordId(row.getString("discord_id"));
+        profile.setWebUserId(row.getString("web_user_id"));
+        // The row outlives /unlink to keep the stats and coins of the Minecraft account.
+        profile.setLinked(profile.getDiscordId() != null || profile.getWebUserId() != null);
+        profile.setKillucoins(row.getLong("gacha_balance"));
+    }
+
+    /**
+     * Reads again the link and balance of every online player: a link change can affect the previous
+     * account of the user too. Synchronized so that the last change is also the last one shown.
+     */
+    synchronized void refreshLinks() {
+        try (Connection conn = databaseModule.getConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                     "SELECT discord_id, web_user_id, gacha_balance FROM linked_accounts WHERE minecraft_uuid = ?")) {
+            for (CrystalProfile profile : profiles.values()) {
+                ps.setString(1, profile.getUuid().toString());
+                try (ResultSet row = ps.executeQuery()) {
+                    if (row.next()) applyLink(profile, row);
+                }
+            }
+        } catch (SQLException e) {
+            plugin.getLogger().log(Level.WARNING, "Failed to refresh linked profiles", e);
+        }
     }
 
     /** Leaves gacha_balance out: the website may have changed it since the profile was loaded. */

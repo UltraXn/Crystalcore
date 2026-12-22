@@ -79,6 +79,30 @@ class ProfileSaveTest {
         assertFalse(profiles.getProfile(player).isLinked());
     }
 
+    @Test
+    @DisplayName("Un cambio de vínculo actualiza también la cuenta anterior del usuario")
+    void refreshesEveryAffectedProfile() throws Exception {
+        UUID previous = UUID.randomUUID();
+        UUID current = UUID.randomUUID();
+        String user = UUID.randomUUID().toString();
+        execute("INSERT INTO linked_accounts (minecraft_uuid, web_user_id, discord_id, gacha_balance) VALUES (?, ?, '111', 500)", previous, user);
+        execute("INSERT INTO linked_accounts (minecraft_uuid) VALUES (?)", current);
+        ProfileModule profiles = profiles(null);
+        profiles.onAsyncLogin(login(previous));
+        profiles.onAsyncLogin(login(current));
+        profiles.getProfile(current).addBlockMined();
+
+        execute("UPDATE linked_accounts SET web_user_id = NULL, discord_id = NULL, gacha_balance = 0 WHERE minecraft_uuid = ?", previous);
+        execute("UPDATE linked_accounts SET web_user_id = ?, discord_id = '111', gacha_balance = 500 WHERE minecraft_uuid = ?", user, current);
+        profiles.refreshLinks();
+
+        assertFalse(profiles.getProfile(previous).isLinked());
+        assertEquals(0, profiles.getProfile(previous).getKillucoins());
+        assertEquals(500, profiles.getProfile(current).getKillucoins());
+        assertEquals("111", profiles.getProfile(current).getDiscordId());
+        assertEquals(1, profiles.getProfile(current).getBlocksMined());
+    }
+
     private static AsyncPlayerPreLoginEvent login(UUID player) {
         AsyncPlayerPreLoginEvent login = mock(AsyncPlayerPreLoginEvent.class);
         when(login.getLoginResult()).thenReturn(AsyncPlayerPreLoginEvent.Result.ALLOWED);
