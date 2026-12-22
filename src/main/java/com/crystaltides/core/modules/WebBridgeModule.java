@@ -220,46 +220,35 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         String uuidStr = player.getUniqueId().toString();
         String playerName = player.getName();
 
-        cleanPreviousLinks(conn, source, sourceId, uuidStr);
-        executeLinkInsert(conn, source, sourceId, code, uuidStr, playerName);
-    }
-
-    private void cleanPreviousLinks(Connection conn, String source, String sourceId, String uuidStr) throws SQLException {
-        if (SOURCE_DISCORD.equalsIgnoreCase(source)) {
-            try (PreparedStatement clean = conn.prepareStatement(
-                    "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE discord_id = ?")) {
-                clean.setString(1, sourceId);
-                clean.executeUpdate();
-            }
-            try (PreparedStatement clean = conn.prepareStatement(
-                    "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE minecraft_uuid = ?")) {
-                clean.setString(1, uuidStr);
-                clean.executeUpdate();
-            }
-        } else if (SOURCE_WEB.equalsIgnoreCase(source)) {
-            try (PreparedStatement clean = conn
-                    .prepareStatement("UPDATE linked_accounts SET web_user_id = NULL WHERE web_user_id = ?")) {
-                clean.setString(1, sourceId);
-                clean.executeUpdate();
-            }
-            try (PreparedStatement clean = conn
-                    .prepareStatement("UPDATE linked_accounts SET web_user_id = NULL WHERE minecraft_uuid = ?")) {
-                clean.setString(1, uuidStr);
-                clean.executeUpdate();
-            }
-        }
-    }
-
-    private String getLinkInsertQuery(String source) {
-        if (SOURCE_DISCORD.equalsIgnoreCase(source)) {
-            return "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, discord_id) VALUES (?, ?, ?) "
-                    + "ON DUPLICATE KEY UPDATE minecraft_name = ?, discord_id = ?";
-        }
         if (SOURCE_WEB.equalsIgnoreCase(source)) {
-            return "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, web_user_id) VALUES (?, ?, ?) "
-                    + "ON DUPLICATE KEY UPDATE minecraft_name = ?, web_user_id = ?";
+            LinkedBalance.linkWeb(conn, sourceId, uuidStr, playerName);
+        } else {
+            linkDiscord(conn, sourceId, uuidStr, playerName);
         }
-        return "";
+        cleanUpAfterLink(conn, code);
+    }
+
+    private void linkDiscord(Connection conn, String discordId, String uuidStr, String playerName) throws SQLException {
+        try (PreparedStatement clean = conn.prepareStatement(
+                "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE discord_id = ?")) {
+            clean.setString(1, discordId);
+            clean.executeUpdate();
+        }
+        try (PreparedStatement clean = conn.prepareStatement(
+                "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE minecraft_uuid = ?")) {
+            clean.setString(1, uuidStr);
+            clean.executeUpdate();
+        }
+        try (PreparedStatement insert = conn.prepareStatement(
+                "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, discord_id) VALUES (?, ?, ?) "
+                        + "ON DUPLICATE KEY UPDATE minecraft_name = ?, discord_id = ?")) {
+            insert.setString(1, uuidStr);
+            insert.setString(2, playerName);
+            insert.setString(3, discordId);
+            insert.setString(4, playerName);
+            insert.setString(5, discordId);
+            insert.executeUpdate();
+        }
     }
 
     private void updateProfileOnLink(Player player, String source, String sourceId) {
@@ -276,31 +265,16 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         }
     }
 
-    private void executeLinkInsert(Connection conn, String source, String sourceId, String code,
-            String uuidStr, String playerName) throws SQLException {
-        String query = getLinkInsertQuery(source);
-        if (query.isEmpty()) {
-            return;
+    private void cleanUpAfterLink(Connection conn, String code) throws SQLException {
+        try (PreparedStatement cleanupEmpty = conn.prepareStatement(
+                "DELETE FROM linked_accounts WHERE minecraft_uuid IS NULL AND discord_id IS NULL AND web_user_id IS NULL")) {
+            cleanupEmpty.executeUpdate();
         }
 
-        try (PreparedStatement insert = conn.prepareStatement(query)) {
-            insert.setString(1, uuidStr);
-            insert.setString(2, playerName);
-            insert.setString(3, sourceId);
-            insert.setString(4, playerName);
-            insert.setString(5, sourceId);
-            insert.executeUpdate();
-
-            try (PreparedStatement cleanupEmpty = conn.prepareStatement(
-                    "DELETE FROM linked_accounts WHERE minecraft_uuid IS NULL AND discord_id IS NULL AND web_user_id IS NULL")) {
-                cleanupEmpty.executeUpdate();
-            }
-
-            try (PreparedStatement cleanupCode = conn
-                    .prepareStatement("DELETE FROM universal_links WHERE code = ?")) {
-                cleanupCode.setString(1, code.toUpperCase(Locale.ROOT));
-                cleanupCode.executeUpdate();
-            }
+        try (PreparedStatement cleanupCode = conn
+                .prepareStatement("DELETE FROM universal_links WHERE code = ?")) {
+            cleanupCode.setString(1, code.toUpperCase(Locale.ROOT));
+            cleanupCode.executeUpdate();
         }
     }
 
@@ -359,12 +333,8 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
     }
 
     private void performUnlink(Player player) {
-        try (Connection conn = databaseModule.getConnection();
-                PreparedStatement stmt = conn
-                        .prepareStatement("DELETE FROM linked_accounts WHERE minecraft_uuid = ?")) {
-            stmt.setString(1, player.getUniqueId().toString());
-            boolean unlinked = stmt.executeUpdate() > 0;
-            if (unlinked) {
+        try {
+            if (new LinkedBalance(databaseModule::getConnection).unlink(player.getUniqueId())) {
                 Bukkit.getScheduler().runTask(plugin, () -> updateProfileOnUnlink(player));
                 player.sendMessage("§aCuenta desvinculada.");
             } else {
