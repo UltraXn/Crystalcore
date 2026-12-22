@@ -93,7 +93,6 @@ polling-interval: 200
 modules:
   Database: true
   Redis: true
-  BancoBridge: true
   StaffStatus: true
   GachaScanner: true
   WebSocket: true

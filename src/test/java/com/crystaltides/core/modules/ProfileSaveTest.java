@@ -21,8 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** A whole session of a player whose balance changes on the website while they are online. */
@@ -55,12 +53,10 @@ class ProfileSaveTest {
         UUID player = UUID.randomUUID();
         execute("INSERT INTO linked_accounts (minecraft_uuid, web_user_id, gacha_balance) VALUES (?, 'web-user', 1000)", player);
 
-        BancoModule banco = mock(BancoModule.class);
-        when(banco.isEnabled()).thenReturn(true);
-        ProfileModule profiles = profiles(banco);
+        ProfileModule profiles = profiles();
         profiles.onAsyncLogin(login(player));
         assertTrue(profiles.getProfile(player).isLinked());
-        verify(banco, never()).syncProfile(profiles.getProfile(player));
+        assertEquals(1000, profiles.getProfile(player).getKillucoins());
 
         execute("UPDATE linked_accounts SET gacha_balance = 100 WHERE minecraft_uuid = ?", player);
         profiles.getProfile(player).addBlockMined();
@@ -74,7 +70,7 @@ class ProfileSaveTest {
     void rowWithoutLinksIsNotLinked() throws Exception {
         UUID player = UUID.randomUUID();
         execute("INSERT INTO linked_accounts (minecraft_uuid) VALUES (?)", player);
-        ProfileModule profiles = profiles(null);
+        ProfileModule profiles = profiles();
         profiles.onAsyncLogin(login(player));
         assertFalse(profiles.getProfile(player).isLinked());
     }
@@ -87,7 +83,7 @@ class ProfileSaveTest {
         String user = UUID.randomUUID().toString();
         execute("INSERT INTO linked_accounts (minecraft_uuid, web_user_id, discord_id, gacha_balance) VALUES (?, ?, '111', 500)", previous, user);
         execute("INSERT INTO linked_accounts (minecraft_uuid) VALUES (?)", current);
-        ProfileModule profiles = profiles(null);
+        ProfileModule profiles = profiles();
         profiles.onAsyncLogin(login(previous));
         profiles.onAsyncLogin(login(current));
         profiles.getProfile(current).addBlockMined();
@@ -111,7 +107,7 @@ class ProfileSaveTest {
         return login;
     }
 
-    private static ProfileModule profiles(BancoModule banco) throws SQLException {
+    private static ProfileModule profiles() throws SQLException {
         CrystalCore plugin = mock(CrystalCore.class);
         ModuleManager modules = mock(ModuleManager.class);
         DatabaseModule database = mock(DatabaseModule.class);
@@ -122,7 +118,6 @@ class ProfileSaveTest {
         when(server.getPluginManager()).thenReturn(mock(PluginManager.class));
         when(server.getScheduler()).thenReturn(mock(BukkitScheduler.class));
         when(modules.getModule(DatabaseModule.class)).thenReturn(database);
-        when(modules.getModule(BancoModule.class)).thenReturn(banco);
         when(database.getConnection()).thenAnswer(call -> connect());
         ProfileModule profiles = new ProfileModule(plugin);
         profiles.onEnable();
