@@ -170,7 +170,8 @@ public class MarketplaceModule extends CrystalModule {
 
     public boolean sellItem(Player player, MarketItem item, int amount) {
         if (amount <= 0 || amount > MAX_TRADE_AMOUNT) return false;
-        if (getLinkedProfile(player) == null) return false;
+        CrystalProfile profile = getLinkedProfile(player);
+        if (profile == null) return false;
         int countInInventory = countItems(player, item.getMaterial());
 
         if (countInInventory < amount) {
@@ -185,11 +186,12 @@ public class MarketplaceModule extends CrystalModule {
         DatabaseModule database = plugin.getModuleManager().getModule(DatabaseModule.class);
         if (database == null || !startTrade(player)) return false;
         LinkedBalance balances = new LinkedBalance(database::getConnection);
+        String owner = profile.getWebUserId();
 
         // The items leave first: a failure can return them, but coins already spent cannot be taken back.
         removeItems(player, item.getMaterial(), amount);
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            OptionalLong balance = changeBalance(balances, player, totalGain);
+            OptionalLong balance = changeBalance(balances, profile, owner, totalGain);
             boolean scheduled = runOnMain(() -> finishSale(player, item, amount, unitPrice, totalGain, balance));
             if (!scheduled && balance.isEmpty()) logUnsettled(player, amount + "x " + item.getId() + " sin devolver");
         });
@@ -219,14 +221,16 @@ public class MarketplaceModule extends CrystalModule {
         }
         ItemStack items = new ItemStack(item.getMaterial());
         items.setAmount(amount);
-        player.getInventory().addItem(items).values()
-                .forEach(left -> player.getWorld().dropItemNaturally(player.getLocation(), left));
+        // The inventory of a dead player is discarded when they respawn.
+        var left = player.isDead() ? java.util.List.of(items) : player.getInventory().addItem(items).values();
+        left.forEach(stack -> player.getWorld().dropItemNaturally(player.getLocation(), stack));
         player.sendMessage(Component.text("❌ No se pudo completar la venta. Se te devolvieron los objetos.", NamedTextColor.RED));
     }
 
     public boolean buyItem(Player player, MarketItem item, int amount) {
         if (amount <= 0 || amount > MAX_TRADE_AMOUNT) return false;
-        if (getLinkedProfile(player) == null) return false;
+        CrystalProfile profile = getLinkedProfile(player);
+        if (profile == null) return false;
         long totalCost = (long) Math.ceil(item.getCurrentPrice() * amount);
 
         if (availableSpace(player, new ItemStack(item.getMaterial())) < amount) {
@@ -236,17 +240,19 @@ public class MarketplaceModule extends CrystalModule {
         DatabaseModule database = plugin.getModuleManager().getModule(DatabaseModule.class);
         if (database == null || !startTrade(player)) return false;
         LinkedBalance balances = new LinkedBalance(database::getConnection);
+        String owner = profile.getWebUserId();
 
         // The coins leave first: they may have been spent on the website since the player joined.
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            OptionalLong balance = changeBalance(balances, player, -totalCost);
-            boolean scheduled = runOnMain(() -> finishPurchase(balances, player, item, amount, totalCost, balance));
-            if (!scheduled && balance.isPresent()) refund(balances, player, totalCost);
+            OptionalLong balance = changeBalance(balances, profile, owner, -totalCost);
+            Runnable refund = () -> refund(balances, player, owner, totalCost);
+            boolean scheduled = runOnMain(() -> finishPurchase(refund, player, item, amount, totalCost, balance));
+            if (!scheduled && balance.isPresent()) refund.run();
         });
         return true;
     }
 
-    private void finishPurchase(LinkedBalance balances, Player player, MarketItem item, int amount, long totalCost,
+    private void finishPurchase(Runnable refund, Player player, MarketItem item, int amount, long totalCost,
             OptionalLong balance) {
         pendingTrades.remove(player.getUniqueId());
         if (balance.isEmpty()) {
@@ -254,7 +260,7 @@ public class MarketplaceModule extends CrystalModule {
             return;
         }
         if (!giveItems(player, item, amount)) {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> refund(balances, player, totalCost));
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, refund);
             player.sendMessage(Component.text("❌ No se pudieron entregar los objetos. Se te devolverán los KC.", NamedTextColor.RED));
             return;
         }
@@ -287,17 +293,25 @@ public class MarketplaceModule extends CrystalModule {
     }
 
     /** Empty if the coins did not move. */
-    private OptionalLong changeBalance(LinkedBalance balances, Player player, long delta) {
+    private OptionalLong changeBalance(LinkedBalance balances, CrystalProfile profile, String owner, long delta) {
         try {
-            return balances.change(player.getUniqueId(), delta);
+            LinkedBalance.Change change = balances.change(profile.getUuid(), owner, delta);
+            if (change.applied()) return OptionalLong.of(change.balance());
+            // The website can move the link while the player is online: the next attempt uses the current one.
+            profile.setWebUserId(change.webUserId());
         } catch (SQLException | ArithmeticException e) {
-            plugin.getLogger().log(Level.WARNING, "No se pudo mover el saldo de " + player.getUniqueId() + " (" + delta + " KC)", e);
-            return OptionalLong.empty();
+            plugin.getLogger().log(Level.WARNING, "No se pudo mover el saldo de " + profile.getUuid() + " (" + delta + " KC)", e);
         }
+        return OptionalLong.empty();
     }
 
-    private void refund(LinkedBalance balances, Player player, long amount) {
-        if (changeBalance(balances, player, amount).isEmpty()) logUnsettled(player, amount + " KC sin devolver");
+    private void refund(LinkedBalance balances, Player player, String owner, long amount) {
+        try {
+            balances.refund(player.getUniqueId(), owner, amount);
+        } catch (SQLException | ArithmeticException e) {
+            plugin.getLogger().log(Level.WARNING, "No se pudo devolver el saldo", e);
+            logUnsettled(player, amount + " KC sin devolver a " + owner);
+        }
     }
 
     private void logUnsettled(Player player, String what) {

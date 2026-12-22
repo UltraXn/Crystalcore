@@ -1,5 +1,6 @@
 package com.crystaltides.core.modules;
 
+import com.crystaltides.core.modules.LinkedBalance.Change;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Runs against a disposable MySQL. CI always provides one through CT_TEST_JDBC. */
@@ -51,8 +52,8 @@ class LinkedBalanceTest {
         account(first, alice, 1000);
         execute("UPDATE linked_accounts SET gacha_balance = gacha_balance - 900 WHERE minecraft_uuid = ?", first.toString());
 
-        assertEquals(OptionalLong.empty(), balances.change(first, -500), "esas monedas ya se gastaron en la web");
-        assertEquals(OptionalLong.of(160), balances.change(first, 60));
+        assertFalse(balances.change(first, alice, -500).applied(), "esas monedas ya se gastaron en la web");
+        assertEquals(new Change(true, 160, alice), balances.change(first, alice, 60));
         assertEquals(160, balance(first));
     }
 
@@ -62,9 +63,9 @@ class LinkedBalanceTest {
         account(first, alice, 100);
         try (var executor = Executors.newFixedThreadPool(2)) {
             var start = new CyclicBarrier(2);
-            var one = executor.submit(() -> { start.await(); return balances.change(first, -70); });
-            var other = executor.submit(() -> { start.await(); return balances.change(first, -70); });
-            assertNotEquals(one.get().isPresent(), other.get().isPresent());
+            var one = executor.submit(() -> { start.await(); return balances.change(first, alice, -70).applied(); });
+            var other = executor.submit(() -> { start.await(); return balances.change(first, alice, -70).applied(); });
+            assertNotEquals(one.get(), other.get());
         }
         assertEquals(30, balance(first));
     }
@@ -72,7 +73,7 @@ class LinkedBalanceTest {
     @Test
     @DisplayName("Una cuenta inexistente no recibe monedas")
     void ignoresMissingAccounts() throws SQLException {
-        assertEquals(OptionalLong.empty(), balances.change(first, 10));
+        assertFalse(balances.change(first, null, 10).applied());
     }
 
     @Test
@@ -139,7 +140,7 @@ class LinkedBalanceTest {
     @DisplayName("El saldo del perfil sigue pendiente aunque el vínculo cambie antes de que la web lo mueva")
     void pendingProfileSurvivesUnlink() throws SQLException {
         link(alice, first);
-        balances.change(first, 25);
+        balances.change(first, alice, 25);
         balances.unlink(first);
         assertEquals("25/true", handoff(alice));
 
@@ -156,6 +157,40 @@ class LinkedBalanceTest {
                 first.toString().substring(0, 18), first.toString());
         assertTrue(balances.unlink(first));
         assertEquals(40, balance(first));
+    }
+
+    @Test
+    @DisplayName("Una operación que esperaba no cobra ni paga al nuevo dueño de la cuenta")
+    void changesOnlyTheExpectedOwner() throws SQLException {
+        account(first, alice, 500);
+        link(bob, first);
+        assertEquals(new Change(false, 0, bob), balances.change(first, alice, 60));
+        assertEquals(0, balance(first));
+    }
+
+    @Test
+    @DisplayName("El reembolso llega a quien pagó, esté donde esté su saldo")
+    void refundsThePayer() throws SQLException {
+        account(first, alice, 250);
+        balances.change(first, alice, -200);
+        link(bob, first);
+        balances.refund(first, alice, 200);
+        assertEquals(0, balance(first));
+        assertEquals("250/false", handoff(alice));
+
+        link(alice, second);
+        balances.refund(first, alice, 10);
+        assertEquals(260, balance(second));
+        assertEquals("none", handoff(alice));
+    }
+
+    @Test
+    @DisplayName("Lo pagado sin usuario web vuelve a la cuenta de Minecraft")
+    void refundsTheMinecraftAccount() throws SQLException {
+        account(first, null, 40);
+        balances.refund(first, null, 10);
+        assertEquals(50, balance(first));
+        assertThrows(SQLException.class, () -> balances.refund(second, null, 10));
     }
 
     private void link(String webUser, UUID account) throws SQLException {

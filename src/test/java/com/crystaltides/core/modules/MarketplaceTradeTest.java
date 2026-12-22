@@ -41,6 +41,7 @@ import static org.mockito.Mockito.when;
 class MarketplaceTradeTest {
 
     private final UUID id = UUID.randomUUID();
+    private final String payer = UUID.randomUUID().toString();
     private final Player player = mock(Player.class);
     private final PlayerInventory inventory = mock(PlayerInventory.class);
     private final DatabaseModule database = mock(DatabaseModule.class);
@@ -62,11 +63,13 @@ class MarketplaceTradeTest {
     @BeforeEach
     void setUp() throws SQLException {
         execute("CREATE TABLE IF NOT EXISTS linked_accounts (minecraft_uuid VARCHAR(36) PRIMARY KEY, "
-                + "web_user_id VARCHAR(100), gacha_balance BIGINT DEFAULT 0, unlocked_tiers TEXT)");
-        execute("INSERT INTO linked_accounts (minecraft_uuid, web_user_id, gacha_balance) VALUES ('" + id + "', 'web', 250)");
+                + "minecraft_name VARCHAR(16), web_user_id VARCHAR(100) UNIQUE, gacha_balance BIGINT DEFAULT 0, unlocked_tiers TEXT)");
+        execute("INSERT INTO linked_accounts (minecraft_uuid, web_user_id, gacha_balance) VALUES ('" + id + "', '" + payer + "', 250)");
+        execute(LinkedBalance.CREATE_HANDOFFS);
 
         profile = new CrystalProfile(id, "Player");
         profile.setLinked(true);
+        profile.setWebUserId(payer);
         profile.setKillucoins(9999); // Outdated on purpose: the website spent the difference.
         ProfileModule profiles = mock(ProfileModule.class);
         when(profiles.getProfile(id)).thenReturn(profile);
@@ -149,6 +152,43 @@ class MarketplaceTradeTest {
         assertTrue(market.sellItem(player, diamond, 5));
     }
 
+    @Test
+    @DisplayName("Si otra persona vincula la cuenta antes del reembolso, los KC vuelven a quien pagó")
+    void refundsThePayerAfterARelink() throws SQLException {
+        contents((ItemStack) null);
+        String other = UUID.randomUUID().toString();
+        when(player.isOnline()).thenAnswer(call -> {
+            link(other);
+            return false;
+        });
+        market.buyItem(player, diamond, 2);
+        assertEquals(0, balance());
+        assertEquals(250, number("SELECT balance FROM web_balance_handoffs WHERE web_user_id = '" + payer + "'"));
+    }
+
+    @Test
+    @DisplayName("Si la cuenta cambió de dueño en la web, la venta no le paga y el siguiente intento usa el vínculo actual")
+    void sellsOnlyForTheCurrentOwner() throws SQLException {
+        contents(diamonds(5));
+        String other = UUID.randomUUID().toString();
+        link(other);
+        market.sellItem(player, diamond, 5);
+        assertEquals(0, balance());
+        verify(inventory).addItem(any(ItemStack.class));
+
+        assertEquals(other, profile.getWebUserId());
+        market.sellItem(player, diamond, 5);
+        assertEquals(500, balance());
+    }
+
+    private void link(String webUser) throws SQLException {
+        try (Connection conn = connect()) {
+            conn.setAutoCommit(false);
+            LinkedBalance.linkWeb(conn, webUser, id.toString(), "Player");
+            conn.commit();
+        }
+    }
+
     private static Object run(Runnable task) {
         task.run();
         return null;
@@ -166,9 +206,12 @@ class MarketplaceTradeTest {
     }
 
     private long balance() throws SQLException {
-        try (Connection conn = connect(); var statement = conn.createStatement(); var row = statement.executeQuery(
-                "SELECT gacha_balance FROM linked_accounts WHERE minecraft_uuid = '" + id + "'")) {
-            row.next();
+        return number("SELECT gacha_balance FROM linked_accounts WHERE minecraft_uuid = '" + id + "'");
+    }
+
+    private static long number(String sql) throws SQLException {
+        try (Connection conn = connect(); var statement = conn.createStatement(); var row = statement.executeQuery(sql)) {
+            assertTrue(row.next());
             return row.getLong(1);
         }
     }

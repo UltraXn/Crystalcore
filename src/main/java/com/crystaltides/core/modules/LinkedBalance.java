@@ -5,7 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.LinkedHashSet;
-import java.util.OptionalLong;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -45,22 +45,56 @@ final class LinkedBalance {
 
     private record Account(String minecraftUuid, String webUserId, long balance, String unlockedTiers) {}
 
+    /** Result of {@link #change}: the stored balance and owner, whether or not the coins moved. */
+    record Change(boolean applied, long balance, String webUserId) {}
+
+    private static final int DEADLOCK = 1213;
+    private static final int ATTEMPTS = 3;
+
     private final ConnectionSource connections;
 
     LinkedBalance(ConnectionSource connections) {
         this.connections = connections;
     }
 
-    /** Adds {@code delta} and returns the new balance, or empty if there is no account or not enough coins. */
-    OptionalLong change(UUID minecraftUuid, long delta) throws SQLException {
+    /**
+     * Adds {@code delta} if the account still belongs to {@code webUserId} (null without a web link) and
+     * has enough coins. The link can change while a trade waits for its turn.
+     */
+    Change change(UUID minecraftUuid, String webUserId, long delta) throws SQLException {
         return transaction(conn -> {
             Account account = lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid.toString());
-            if (account == null || (delta < 0 && account.balance() < -delta)) return OptionalLong.empty();
+            if (account == null) return new Change(false, 0, null);
+            if (!Objects.equals(account.webUserId(), webUserId) || (delta < 0 && account.balance() < -delta)) {
+                return new Change(false, account.balance(), account.webUserId());
+            }
             long balance = Math.addExact(account.balance(), delta);
-            update(conn, "UPDATE linked_accounts SET gacha_balance = ? WHERE minecraft_uuid = ?",
-                    balance, minecraftUuid.toString());
-            return OptionalLong.of(balance);
+            setBalance(conn, account, balance);
+            return new Change(true, balance, webUserId);
         });
+    }
+
+    /** Returns coins to the web user who paid them, wherever their balance lives now. */
+    void refund(UUID minecraftUuid, String webUserId, long amount) throws SQLException {
+        transaction(conn -> {
+            // Coins paid without a web user belong to the Minecraft account.
+            Account account = webUserId == null
+                    ? lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid.toString())
+                    : lock(conn, "WHERE web_user_id = ? FOR UPDATE", webUserId);
+            if (account != null) {
+                setBalance(conn, account, Math.addExact(account.balance(), amount));
+            } else if (webUserId != null) {
+                handOff(conn, webUserId, amount);
+            } else {
+                throw new SQLException("No account to refund");
+            }
+            return null;
+        });
+    }
+
+    private static void setBalance(Connection conn, Account account, long balance) throws SQLException {
+        update(conn, "UPDATE linked_accounts SET gacha_balance = ? WHERE minecraft_uuid = ?",
+                balance, account.minecraftUuid());
     }
 
     /**
@@ -167,6 +201,16 @@ final class LinkedBalance {
     }
 
     private <T> T transaction(Transaction<T> operation) throws SQLException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return attempt(operation);
+            } catch (SQLException error) {
+                if (error.getErrorCode() != DEADLOCK || attempt == ATTEMPTS) throw error;
+            }
+        }
+    }
+
+    private <T> T attempt(Transaction<T> operation) throws SQLException {
         try (Connection conn = connections.get()) {
             conn.setAutoCommit(false);
             try {
