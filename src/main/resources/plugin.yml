@@ -5,7 +5,7 @@ api-version: '1.21'
 main: com.crystaltides.core.CrystalCore
 author: UltraXn & Antigravity
 description: El corazón de CrystalTides SMP. Maneja vinculación de cuentas y puente web.
-softdepend: [PlaceholderAPI, Vault]
+softdepend: [PlaceholderAPI, Vault, banco]
 load: STARTUP
 
 commands:
@@ -23,6 +23,15 @@ commands:
     description: Shows your current Killucoins balance.
     aliases: [balance, bal]
     usage: /money
+  saldo:
+    description: Muestra tu saldo web y las monedas que llevas.
+    usage: /saldo
+  depositar:
+    description: Pasa monedas de tu inventario a tu saldo web.
+    usage: /depositar <cantidad|todo>
+  retirar:
+    description: Convierte saldo web en monedas.
+    usage: /retirar <cantidad|todo>
   duelo:
     description: Desafía al Maestro de Armas actual a un duelo 1v1 oficial por el título supremo.
     aliases: [duel]

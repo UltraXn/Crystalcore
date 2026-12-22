@@ -22,6 +22,7 @@ import com.crystaltides.core.modules.BossTelemetryModule;
 import com.crystaltides.core.modules.DungeonSpeedrunModule;
 import com.crystaltides.core.commands.MisionesCommand;
 import com.crystaltides.core.commands.BolsaCommand;
+import com.crystaltides.core.commands.CoinsCommand;
 import com.crystaltides.core.commands.SpeedrunCommand;
 
 import com.crystaltides.core.bridge.CrystalBridgeAPI;
@@ -73,6 +74,13 @@ public class CrystalCore extends JavaPlugin {
             BolsaCommand bolsaCmd = new BolsaCommand(this);
             getCommand(CMD_BOLSA).setExecutor(bolsaCmd);
             getCommand(CMD_BOLSA).setTabCompleter(bolsaCmd);
+        }
+        CoinsCommand coinsCmd = new CoinsCommand(this);
+        for (String name : new String[] {"saldo", "depositar", "retirar"}) {
+            if (getCommand(name) != null) {
+                getCommand(name).setExecutor(coinsCmd);
+                getCommand(name).setTabCompleter(coinsCmd);
+            }
         }
         if (getCommand(CMD_SPEEDRUN) != null) {
             SpeedrunCommand speedrunCmd = new SpeedrunCommand(this);

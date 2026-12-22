@@ -5,8 +5,8 @@ messages:
   prefix: '§b§l[CrystalCore] §8» §7'
   marketplace:
     es:
-      players-only: 'Solo los jugadores pueden usar la Bolsa.'
-      unavailable: 'La Bolsa no está disponible en este momento.'
+      players-only: 'Solo los jugadores pueden usar este comando.'
+      unavailable: 'No está disponible en este momento.'
       paused: 'Las compras y ventas están en pausa. Los precios son solo informativos.'
       title: 'BOLSA DE RECURSOS'
       fixed-prices: 'Precios fijos: cada recurso cuesta lo mismo al comprar que al vender.'
@@ -20,15 +20,27 @@ messages:
       inventory: 'Te faltan objetos o espacio en el inventario.'
       busy: 'Espera a que termine tu operación anterior.'
       pending: 'Antes hay que terminar una operación anterior. Cuando veas el resultado, repite esta.'
-      not-linked: 'Vincula tu cuenta con /link para usar la Bolsa.'
-      insufficient-funds: 'No tienes suficientes KilluCoins.'
+      not-linked: 'Vincula tu cuenta con /link para usar tu saldo web.'
+      insufficient-funds: 'No tienes suficientes KilluCoins en tu saldo web.'
+      balance-limit: 'Tu saldo web no puede crecer tanto.'
       bought: 'Compra confirmada: {units} × {item} por {kc} KC.'
       sold: 'Venta confirmada: {units} × {item} por {kc} KC.'
       not-done: 'La operación no se realizó. Conservas tus KilluCoins y tus objetos.'
-      delayed: 'La operación tarda más de lo normal. Terminará cuando vuelvas a entrar o a usar la Bolsa.'
+      delayed: 'La operación tarda más de lo normal. Terminará cuando vuelvas a entrar o a hacer otra.'
+      balance-web: 'Saldo web: {kc} KC'
+      balance-coins: 'Monedas en tu inventario: {kc} KC'
+      coins-paused: 'Depositar y retirar monedas está en pausa.'
+      deposit-usage: 'Uso: /depositar <cantidad|todo>. Solo cuentan las monedas de tu inventario, no las de bundles, shulkers o el cofre de ender.'
+      withdraw-usage: 'Uso: /retirar <cantidad|todo>. Las monedas llegan a tu inventario.'
+      coins-amount: 'Escribe la cantidad solo con cifras, mayor que 0.'
+      coins-missing: 'No llevas tantas monedas en el inventario. Las de bundles, shulkers y el cofre de ender no cuentan.'
+      coins-space: 'Las monedas no caben en tu inventario, o no se puede dar esa cantidad exacta. No se ha movido nada.'
+      coins-world: 'En este mundo no se pueden mover monedas.'
+      deposited: 'Depósito confirmado: {kc} KC en tu saldo web.'
+      withdrawn: 'Retirada confirmada: {kc} KC en monedas.'
     en:
-      players-only: 'Only players can use the Market.'
-      unavailable: 'The Market is not available right now.'
+      players-only: 'Only players can use this command.'
+      unavailable: 'This is not available right now.'
       paused: 'Buying and selling are paused. Prices are for reference only.'
       title: 'RESOURCE MARKET'
       fixed-prices: 'Fixed prices: each resource costs the same to buy as to sell.'
@@ -42,17 +54,35 @@ messages:
       inventory: 'You do not have enough items or space in your inventory.'
       busy: 'Wait for your previous trade to finish.'
       pending: 'A previous trade has to finish first. Try again when you see its result.'
-      not-linked: 'Link your account with /link to use the Market.'
-      insufficient-funds: 'You do not have enough KilluCoins.'
+      not-linked: 'Link your account with /link to use your web balance.'
+      insufficient-funds: 'You do not have enough KilluCoins in your web balance.'
+      balance-limit: 'Your web balance cannot grow that much.'
       bought: 'Purchase confirmed: {units} × {item} for {kc} KC.'
       sold: 'Sale confirmed: {units} × {item} for {kc} KC.'
       not-done: 'The trade did not go through. You keep your KilluCoins and your items.'
-      delayed: 'The trade is taking longer than usual. It will finish when you rejoin or use the Market again.'
+      delayed: 'The trade is taking longer than usual. It will finish when you rejoin or make another one.'
+      balance-web: 'Web balance: {kc} KC'
+      balance-coins: 'Coins in your inventory: {kc} KC'
+      coins-paused: 'Depositing and withdrawing coins is paused.'
+      deposit-usage: 'Usage: /depositar <amount|all>. Only the coins in your inventory count, not those in bundles, shulkers or your ender chest.'
+      withdraw-usage: 'Usage: /retirar <amount|all>. The coins go to your inventory.'
+      coins-amount: 'Type the amount with digits only, greater than 0.'
+      coins-missing: 'You do not carry that many coins. Those in bundles, shulkers and your ender chest do not count.'
+      coins-space: 'The coins do not fit in your inventory, or that exact amount cannot be paid in coins. Nothing was moved.'
+      coins-world: 'Coins cannot be moved in this world.'
+      deposited: 'Deposit confirmed: {kc} KC in your web balance.'
+      withdrawn: 'Withdrawal confirmed: {kc} KC in coins.'
 
 marketplace:
   # Compras y ventas de /bolsa. Antes de activarlas, aplica la migración 20261215_market_trades.sql
   # en la base de este servidor. Solo un servidor de Minecraft por base puede tenerlas.
   trades-enabled: false
+
+coins:
+  # /depositar y /retirar: pasan monedas de Banco del inventario al saldo web, y al revés. Antes de
+  # activarlos, aplica también la migración 20261222_market_trades_coins.sql y pon
+  # taskExecutionOrder: SYNC en plugins/banco/settings.yml.
+  transfers-enabled: false
 
 database:
   host: '127.0.0.1'
