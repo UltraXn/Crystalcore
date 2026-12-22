@@ -33,6 +33,7 @@ class BolsaCommandTest {
         mockCmd = mock(Command.class);
 
         when(plugin.getModuleManager()).thenReturn(moduleManager);
+        when(plugin.marketText(any(CommandSender.class), eq("paused"))).thenReturn("pausa");
         when(moduleManager.getModule(MarketplaceModule.class)).thenReturn(market);
         when(market.isEnabled()).thenReturn(true);
 

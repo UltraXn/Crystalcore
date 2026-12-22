@@ -172,7 +172,7 @@ public class MarketplaceModule extends CrystalModule {
      * record to recover from disconnections and lost confirmations.
      */
     private boolean rejectTrade(Player player) {
-        player.sendMessage(Component.text("❌ Las operaciones de la bolsa están en pausa. Los precios son solo informativos.", NamedTextColor.RED));
+        player.sendMessage(Component.text(plugin.marketText(player, "paused"), NamedTextColor.RED));
         return false;
     }
 }

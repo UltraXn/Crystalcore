@@ -168,39 +168,42 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
     private void refreshProfiles() {
         ProfileModule pm = profileModule != null ? profileModule : plugin.getModuleManager().getModule(ProfileModule.class);
-        if (pm != null) pm.refreshLinks();
+        if (pm != null && pm.isEnabled()) pm.refreshLinks();
     }
+
+    private record LinkResult(boolean linked, String message) {}
 
     private void handleLinkCode(Player player, String code) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
-                String message = new LinkedBalance(databaseModule::getConnection)
+                LinkResult result = new LinkedBalance(databaseModule::getConnection)
                         .transaction(conn -> redeemLinkCode(conn, player, code));
-                refreshProfiles();
-                player.sendMessage(message);
-            } catch (SQLException e) {
+                if (result.linked()) refreshProfiles();
+                player.sendMessage(result.message());
+            } catch (SQLException | ArithmeticException e) {
                 player.sendMessage("§cError de base de datos durante el enlace.");
                 plugin.getLogger().log(Level.WARNING, "Error durante enlace de cuenta para " + player.getName(), e);
             }
         });
     }
 
-    /** Returns the message for the player. */
-    private String redeemLinkCode(Connection conn, Player player, String code) throws SQLException {
+    private LinkResult redeemLinkCode(Connection conn, Player player, String code) throws SQLException {
         String source;
         String sourceId;
         try (PreparedStatement stmt = conn
                 .prepareStatement("SELECT source, source_id, expires_at FROM universal_links WHERE code = ? FOR UPDATE")) {
             stmt.setString(1, code.toUpperCase(Locale.ROOT));
             try (ResultSet rs = stmt.executeQuery()) {
-                if (!rs.next()) return "§cCódigo inválido.";
-                if (System.currentTimeMillis() > rs.getLong("expires_at")) return "§cCódigo expirado.";
+                if (!rs.next()) return new LinkResult(false, "§cCódigo inválido.");
+                if (System.currentTimeMillis() > rs.getLong("expires_at")) {
+                    return new LinkResult(false, "§cCódigo expirado.");
+                }
                 source = rs.getString("source");
                 sourceId = rs.getString("source_id");
             }
         }
         if (sourceId == null || !(SOURCE_WEB.equalsIgnoreCase(source) || SOURCE_DISCORD.equalsIgnoreCase(source))) {
-            return "§cCódigo inválido.";
+            return new LinkResult(false, "§cCódigo inválido.");
         }
 
         if (SOURCE_WEB.equalsIgnoreCase(source)) {
@@ -209,7 +212,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
             linkDiscord(conn, sourceId, player.getUniqueId().toString(), player.getName());
         }
         cleanUpAfterLink(conn, code);
-        return "§a¡Cuenta vinculada con " + source + " exitosamente!";
+        return new LinkResult(true, "§a¡Cuenta vinculada con " + source + " exitosamente!");
     }
 
     private static final String SOURCE_DISCORD = "discord";
@@ -296,9 +299,8 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
     private void performUnlink(Player player) {
         try {
-            boolean unlinked = new LinkedBalance(databaseModule::getConnection).unlink(player.getUniqueId());
-            refreshProfiles();
-            if (unlinked) {
+            if (new LinkedBalance(databaseModule::getConnection).unlink(player.getUniqueId())) {
+                refreshProfiles();
                 player.sendMessage("§aCuenta desvinculada.");
             } else {
                 player.sendMessage("§cNo tienes una cuenta vinculada.");

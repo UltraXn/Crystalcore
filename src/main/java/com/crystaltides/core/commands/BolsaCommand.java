@@ -46,7 +46,7 @@ public class BolsaCommand implements CommandExecutor, TabCompleter {
         switch (sub) {
             case "sell", "vender" -> handleTrade(player, market, "sell", args, false);
             case "buy", "comprar" -> handleTrade(player, market, "buy", args, true);
-            default -> player.sendMessage(Component.text("Uso: /bolsa [ver|sell|buy] [recurso] [cantidad]", NamedTextColor.YELLOW));
+            default -> player.sendMessage(Component.text("Uso: /bolsa", NamedTextColor.YELLOW));
         }
 
         return true;
@@ -89,7 +89,7 @@ public class BolsaCommand implements CommandExecutor, TabCompleter {
         player.sendMessage(Component.text("══════════ ", NamedTextColor.DARK_AQUA)
                 .append(Component.text("📈 BOLSA DE RECURSOS CRYSTALTIDES", NamedTextColor.GOLD, TextDecoration.BOLD))
                 .append(Component.text(" ══════════", NamedTextColor.DARK_AQUA)));
-        player.sendMessage(Component.text("Compras y ventas en pausa. Los precios son solo informativos.", NamedTextColor.GRAY));
+        player.sendMessage(Component.text(plugin.marketText(player, "paused"), NamedTextColor.GRAY));
 
         for (MarketItem item : market.getCatalog().values()) {
             Component line = Component.text("• ", NamedTextColor.DARK_GRAY)

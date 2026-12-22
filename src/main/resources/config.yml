@@ -3,6 +3,11 @@ language: 'es'
 
 messages:
   prefix: '§b§l[CrystalCore] §8» §7'
+  marketplace:
+    es:
+      paused: 'Las compras y ventas están en pausa. Los precios son solo informativos.'
+    en:
+      paused: 'Buying and selling are paused. Prices are for reference only.'
 
 database:
   host: '127.0.0.1'
