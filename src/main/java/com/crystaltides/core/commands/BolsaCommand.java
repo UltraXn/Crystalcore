@@ -4,6 +4,7 @@ import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.modules.MarketplaceModule;
 import com.crystaltides.core.modules.MarketplaceModule.MarketItem;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.command.Command;
@@ -27,13 +28,13 @@ public class BolsaCommand implements CommandExecutor, TabCompleter {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!(sender instanceof Player player)) {
-            sender.sendMessage("§cSolo los jugadores pueden acceder a la bolsa de valores.");
+            reply(sender, "players-only", NamedTextColor.RED);
             return true;
         }
 
         MarketplaceModule market = plugin.getModuleManager().getModule(MarketplaceModule.class);
         if (market == null || !market.isEnabled()) {
-            player.sendMessage(Component.text("❌ El mercado dinámico no está disponible actualmente.", NamedTextColor.RED));
+            reply(player, "unavailable", NamedTextColor.RED);
             return true;
         }
 
@@ -44,34 +45,83 @@ public class BolsaCommand implements CommandExecutor, TabCompleter {
 
         String sub = args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
-            case "sell", "vender", "buy", "comprar" ->
-                    player.sendMessage(Component.text(plugin.marketText(player, "paused"), NamedTextColor.RED));
-            default -> player.sendMessage(Component.text("Uso: /bolsa", NamedTextColor.YELLOW));
+            case "sell", "vender" -> handleTrade(player, market, args, false);
+            case "buy", "comprar" -> handleTrade(player, market, args, true);
+            default -> reply(player, "usage", NamedTextColor.YELLOW);
         }
 
         return true;
     }
 
-    private void displayMarketOverview(Player player, MarketplaceModule market) {
-        player.sendMessage(Component.text("══════════ ", NamedTextColor.DARK_AQUA)
-                .append(Component.text("📈 BOLSA DE RECURSOS CRYSTALTIDES", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text(" ══════════", NamedTextColor.DARK_AQUA)));
-        player.sendMessage(Component.text(plugin.marketText(player, "paused"), NamedTextColor.GRAY));
+    private void reply(CommandSender sender, String key, NamedTextColor color) {
+        sender.sendMessage(Component.text(plugin.marketText(sender, key), color));
+    }
 
-        for (MarketItem item : market.getCatalog().values()) {
+    private void handleTrade(Player player, MarketplaceModule market, String[] args, boolean buy) {
+        if (!market.tradesEnabled()) {
+            reply(player, "paused", NamedTextColor.RED);
+            return;
+        }
+        if (args.length < 2) {
+            reply(player, "usage", NamedTextColor.YELLOW);
+            return;
+        }
+        MarketItem item = market.getItem(args[1]);
+        if (item == null) {
+            reply(player, "invalid-item", NamedTextColor.RED);
+            return;
+        }
+        market.trade(player, item, parseUnits(args), buy);
+    }
+
+    /** 0 si no es un número, que la Bolsa rechaza como cualquier otra cantidad imposible. */
+    private static int parseUnits(String[] args) {
+        if (args.length < 3) return 1;
+        try {
+            return Integer.parseInt(args[2]);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private void displayMarketOverview(Player player, MarketplaceModule market) {
+        boolean enabled = market.tradesEnabled();
+        player.sendMessage(Component.text("══════════ ", NamedTextColor.DARK_AQUA)
+                .append(Component.text(plugin.marketText(player, "title"), NamedTextColor.GOLD, TextDecoration.BOLD))
+                .append(Component.text(" ══════════", NamedTextColor.DARK_AQUA)));
+        reply(player, enabled ? "fixed-prices" : "paused", NamedTextColor.GRAY);
+
+        for (MarketItem item : market.getCatalog()) {
             Component line = Component.text("• ", NamedTextColor.DARK_GRAY)
-                    .append(Component.text(item.getDisplayName() + " ", NamedTextColor.WHITE, TextDecoration.BOLD))
-                    .append(Component.text(String.format(Locale.US, "[%.2f KC] ", item.getCurrentPrice()), NamedTextColor.GOLD));
+                    .append(Component.text(plugin.marketText(player, item.nameKey()) + " ", NamedTextColor.WHITE, TextDecoration.BOLD))
+                    .append(Component.text("[" + item.price() + " KC] ", NamedTextColor.GOLD));
+            if (enabled) {
+                line = line.append(button(player, "sell", item, NamedTextColor.GREEN))
+                        .append(Component.space())
+                        .append(button(player, "buy", item, NamedTextColor.AQUA));
+            }
             player.sendMessage(line);
         }
         player.sendMessage(Component.text("═══════════════════════════════════════════", NamedTextColor.DARK_AQUA));
     }
 
+    private Component button(Player player, String action, MarketItem item, NamedTextColor color) {
+        return Component.text("[" + plugin.marketText(player, action) + "]", color, TextDecoration.BOLD)
+                .clickEvent(ClickEvent.runCommand("/bolsa " + action + " " + item.id() + " 1"));
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> suggestions = new ArrayList<>();
+        MarketplaceModule market = plugin.getModuleManager().getModule(MarketplaceModule.class);
+        boolean enabled = market != null && market.tradesEnabled();
         if (args.length == 1) {
             suggestions.add("ver");
+            if (enabled) suggestions.addAll(List.of("comprar", "vender"));
+        } else if (args.length == 2 && enabled) {
+            market.getCatalog().forEach(item -> suggestions.add(item.id()));
+        } else if (args.length == 3 && enabled) {
+            suggestions.addAll(List.of("1", "16", "64"));
         }
         return suggestions;
     }

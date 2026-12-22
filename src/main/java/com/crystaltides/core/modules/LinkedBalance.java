@@ -117,6 +117,33 @@ final class LinkedBalance {
                 + "ON DUPLICATE KEY UPDATE balance = balance + VALUES(balance)", webUserId, balance);
     }
 
+    /**
+     * Pays coins to whoever had the Minecraft account when they were earned, inside the caller's transaction.
+     * The account may have another owner by now.
+     */
+    static void credit(Connection conn, String webUserId, String discordId, String minecraftUuid, long coins)
+            throws SQLException {
+        if (webUserId != null) {
+            if (creditRow(conn, "web_user_id", webUserId, coins)) return;
+            // Without a previous handoff all their other coins are in the website profile.
+            update(conn, "INSERT INTO web_balance_handoffs (web_user_id, balance, include_profile) VALUES (?, ?, TRUE) "
+                    + "ON DUPLICATE KEY UPDATE balance = balance + VALUES(balance)", webUserId, coins);
+            return;
+        }
+        if (creditRow(conn, "discord_id", discordId, coins)) return;
+        // Coins without a web user belong to the Minecraft account.
+        update(conn, "INSERT INTO linked_accounts (minecraft_uuid, gacha_balance) VALUES (?, ?) "
+                + "ON DUPLICATE KEY UPDATE gacha_balance = COALESCE(gacha_balance, 0) + VALUES(gacha_balance)",
+                minecraftUuid, coins);
+    }
+
+    private static boolean creditRow(Connection conn, String column, String owner, long coins) throws SQLException {
+        String sql = "UPDATE linked_accounts SET gacha_balance = COALESCE(gacha_balance, 0) + ? WHERE " + column + " = ?";
+        // A search that waits for a change of link can miss the owner, who is on another row when it ends.
+        // The second one has nothing to wait for.
+        return update(conn, sql, coins, owner) > 0 || update(conn, sql, coins, owner) > 0;
+    }
+
     /** First row of a web user: takes the coins still handed off, or asks the website for the profile's. */
     private static void collect(Connection conn, String webUserId, String minecraftUuid) throws SQLException {
         // Without a previous handoff all their coins are in the website profile.
@@ -150,12 +177,12 @@ final class LinkedBalance {
         }
     }
 
-    private static void update(Connection conn, String sql, Object... params) throws SQLException {
+    static int update(Connection conn, String sql, Object... params) throws SQLException {
         try (PreparedStatement statement = conn.prepareStatement(sql)) {
             for (int i = 0; i < params.length; i++) {
                 statement.setObject(i + 1, params[i]);
             }
-            statement.executeUpdate();
+            return statement.executeUpdate();
         }
     }
 

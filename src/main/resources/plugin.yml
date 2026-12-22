@@ -44,9 +44,9 @@ commands:
     aliases: [misión, mision, quests, quest]
     usage: /misiones
   bolsa:
-    description: Accede a la Bolsa de Valores de Recursos Dinámica de CrystalTides.
+    description: Compra y vende recursos a precio fijo en la Bolsa de CrystalTides.
     aliases: [market, mercado, bolsadevalores]
-    usage: /bolsa
+    usage: /bolsa [ver|comprar|vender] [recurso] [cantidad]
   speedrun:
     description: Consulta o inicia un intento de Speedrun en mazmorras y dimensiones rotativas.
     aliases: [dungeon, mazmorra]

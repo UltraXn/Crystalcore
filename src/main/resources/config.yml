@@ -5,9 +5,54 @@ messages:
   prefix: '§b§l[CrystalCore] §8» §7'
   marketplace:
     es:
+      players-only: 'Solo los jugadores pueden usar la Bolsa.'
+      unavailable: 'La Bolsa no está disponible en este momento.'
       paused: 'Las compras y ventas están en pausa. Los precios son solo informativos.'
+      title: 'BOLSA DE RECURSOS'
+      fixed-prices: 'Precios fijos: cada recurso cuesta lo mismo al comprar que al vender.'
+      usage: 'Uso: /bolsa [ver|comprar|vender] [trigo|hierro] [cantidad]'
+      wheat: 'Trigo'
+      iron: 'Lingote de hierro'
+      buy: 'Comprar'
+      sell: 'Vender'
+      invalid-item: 'Recurso no válido. Usa /bolsa para ver los disponibles.'
+      invalid-amount: 'La cantidad debe ser un número entre 1 y 2304.'
+      inventory: 'Te faltan objetos o espacio en el inventario.'
+      busy: 'Espera a que termine tu operación anterior.'
+      pending: 'Antes hay que terminar una operación anterior. Cuando veas el resultado, repite esta.'
+      not-linked: 'Vincula tu cuenta con /link para usar la Bolsa.'
+      insufficient-funds: 'No tienes suficientes KilluCoins.'
+      bought: 'Compra confirmada: {units} × {item} por {kc} KC.'
+      sold: 'Venta confirmada: {units} × {item} por {kc} KC.'
+      not-done: 'La operación no se realizó. Conservas tus KilluCoins y tus objetos.'
+      delayed: 'La operación tarda más de lo normal. Terminará cuando vuelvas a entrar o a usar la Bolsa.'
     en:
+      players-only: 'Only players can use the Market.'
+      unavailable: 'The Market is not available right now.'
       paused: 'Buying and selling are paused. Prices are for reference only.'
+      title: 'RESOURCE MARKET'
+      fixed-prices: 'Fixed prices: each resource costs the same to buy as to sell.'
+      usage: 'Usage: /bolsa [list|buy|sell] [wheat|iron] [amount]'
+      wheat: 'Wheat'
+      iron: 'Iron ingot'
+      buy: 'Buy'
+      sell: 'Sell'
+      invalid-item: 'Unknown resource. Use /bolsa to see the available ones.'
+      invalid-amount: 'The amount must be a number between 1 and 2304.'
+      inventory: 'You do not have enough items or space in your inventory.'
+      busy: 'Wait for your previous trade to finish.'
+      pending: 'A previous trade has to finish first. Try again when you see its result.'
+      not-linked: 'Link your account with /link to use the Market.'
+      insufficient-funds: 'You do not have enough KilluCoins.'
+      bought: 'Purchase confirmed: {units} × {item} for {kc} KC.'
+      sold: 'Sale confirmed: {units} × {item} for {kc} KC.'
+      not-done: 'The trade did not go through. You keep your KilluCoins and your items.'
+      delayed: 'The trade is taking longer than usual. It will finish when you rejoin or use the Market again.'
+
+marketplace:
+  # Compras y ventas de /bolsa. Antes de activarlas, aplica la migración 20261215_market_trades.sql
+  # en la base de este servidor. Solo un servidor de Minecraft por base puede tenerlas.
+  trades-enabled: false
 
 database:
   host: '127.0.0.1'
