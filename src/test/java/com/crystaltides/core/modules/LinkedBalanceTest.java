@@ -1,6 +1,5 @@
 package com.crystaltides.core.modules;
 
-import com.crystaltides.core.modules.LinkedBalance.Change;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -9,15 +8,15 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Locale;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Runs against a disposable MySQL. CI always provides one through CT_TEST_JDBC. */
 @EnabledIfEnvironmentVariable(named = "CT_TEST_JDBC", matches = "jdbc:mysql:.*")
@@ -47,36 +46,6 @@ class LinkedBalanceTest {
     }
 
     @Test
-    @DisplayName("Una operación del juego se suma a lo que la web cambió durante la sesión")
-    void keepsWebChanges() throws SQLException {
-        account(first, alice, 1000);
-        execute("UPDATE linked_accounts SET gacha_balance = gacha_balance - 900 WHERE minecraft_uuid = ?", first.toString());
-
-        assertFalse(balances.change(first, alice, -500).applied(), "esas monedas ya se gastaron en la web");
-        assertEquals(new Change(true, 160, alice), balances.change(first, alice, 60));
-        assertEquals(160, balance(first));
-    }
-
-    @Test
-    @DisplayName("Dos compras simultáneas no gastan las mismas monedas")
-    void serializesPurchases() throws Exception {
-        account(first, alice, 100);
-        try (var executor = Executors.newFixedThreadPool(2)) {
-            var start = new CyclicBarrier(2);
-            var one = executor.submit(() -> { start.await(); return balances.change(first, alice, -70).applied(); });
-            var other = executor.submit(() -> { start.await(); return balances.change(first, alice, -70).applied(); });
-            assertNotEquals(one.get(), other.get());
-        }
-        assertEquals(30, balance(first));
-    }
-
-    @Test
-    @DisplayName("Una cuenta inexistente no recibe monedas")
-    void ignoresMissingAccounts() throws SQLException {
-        assertFalse(balances.change(first, null, 10).applied());
-    }
-
-    @Test
     @DisplayName("El primer vínculo conserva las monedas del juego y pide a la web las del perfil")
     void firstLinkAsksForTheProfile() throws SQLException {
         account(first, null, 40);
@@ -99,7 +68,7 @@ class LinkedBalanceTest {
     void balanceFollowsTheWebUser() throws SQLException {
         account(first, alice, 500);
         execute("UPDATE linked_accounts SET unlocked_tiers = '[\"ultra\"]' WHERE minecraft_uuid = ?", first.toString());
-        link(alice, second);
+        assertEquals(500, link(alice, second));
         assertEquals(500, balance(second));
         assertEquals("[\"ultra\"]", text("SELECT unlocked_tiers" + BY_ACCOUNT, second.toString()));
         assertEquals(0, balance(first));
@@ -125,8 +94,8 @@ class LinkedBalanceTest {
     void unlinkAndLinkAgain() throws SQLException {
         account(first, alice, 500);
         execute("UPDATE linked_accounts SET blocks_mined = 9 WHERE minecraft_uuid = ?", first.toString());
-        assertTrue(balances.unlink(first));
-        assertFalse(balances.unlink(first));
+        assertEquals(OptionalLong.of(0), balances.unlink(first));
+        assertEquals(OptionalLong.empty(), balances.unlink(first));
         assertEquals(0, balance(first));
         assertEquals("9", text("SELECT blocks_mined" + BY_ACCOUNT, first.toString()));
         assertEquals("500/false", handoff(alice));
@@ -140,7 +109,7 @@ class LinkedBalanceTest {
     @DisplayName("El saldo del perfil sigue pendiente aunque el vínculo cambie antes de que la web lo mueva")
     void pendingProfileSurvivesUnlink() throws SQLException {
         link(alice, first);
-        balances.change(first, alice, 25);
+        execute("UPDATE linked_accounts SET gacha_balance = 25 WHERE minecraft_uuid = ?", first.toString());
         balances.unlink(first);
         assertEquals("25/true", handoff(alice));
 
@@ -155,50 +124,69 @@ class LinkedBalanceTest {
         account(first, null, 40);
         execute("UPDATE linked_accounts SET discord_id = ? WHERE minecraft_uuid = ?",
                 first.toString().substring(0, 18), first.toString());
-        assertTrue(balances.unlink(first));
+        assertEquals(OptionalLong.of(40), balances.unlink(first));
         assertEquals(40, balance(first));
     }
 
     @Test
-    @DisplayName("Una operación que esperaba no cobra ni paga al nuevo dueño de la cuenta")
-    void changesOnlyTheExpectedOwner() throws SQLException {
-        account(first, alice, 500);
-        link(bob, first);
-        assertEquals(new Change(false, 0, bob), balances.change(first, alice, 60));
-        assertEquals(0, balance(first));
-    }
-
-    @Test
-    @DisplayName("El reembolso llega a quien pagó, esté donde esté su saldo")
-    void refundsThePayer() throws SQLException {
-        account(first, alice, 250);
-        balances.change(first, alice, -200);
-        link(bob, first);
-        balances.refund(first, alice, 200);
-        assertEquals(0, balance(first));
-        assertEquals("250/false", handoff(alice));
-
-        link(alice, second);
-        balances.refund(first, alice, 10);
-        assertEquals(260, balance(second));
+    @DisplayName("Repetir el vínculo con otra capitalización del UUID no duplica monedas")
+    void ignoresUuidCase() throws SQLException {
+        execute("INSERT INTO linked_accounts (minecraft_uuid, web_user_id, gacha_balance) VALUES (?, ?, 250)",
+                first.toString().toUpperCase(Locale.ROOT), alice);
+        link(alice, first);
+        link(alice, first);
+        assertEquals(250, balance(first));
         assertEquals("none", handoff(alice));
     }
 
     @Test
-    @DisplayName("Lo pagado sin usuario web vuelve a la cuenta de Minecraft")
-    void refundsTheMinecraftAccount() throws SQLException {
-        account(first, null, 40);
-        balances.refund(first, null, 10);
-        assertEquals(50, balance(first));
-        assertThrows(SQLException.class, () -> balances.refund(second, null, 10));
+    @DisplayName("Al reclamar la cuenta de otro usuario, cada uno conserva su Discord")
+    void discordFollowsTheWebUser() throws SQLException {
+        account(first, alice, 0);
+        account(second, bob, 0);
+        String discord = alice.substring(0, 18);
+        execute("UPDATE linked_accounts SET discord_id = ? WHERE minecraft_uuid = ?", discord, first.toString());
+        execute("UPDATE linked_accounts SET discord_id = ? WHERE minecraft_uuid = ?", bob.substring(0, 18), second.toString());
+        link(alice, second);
+        assertEquals(discord, text("SELECT discord_id" + BY_ACCOUNT, second.toString()));
+        assertNull(text("SELECT discord_id" + BY_ACCOUNT, first.toString()));
     }
 
-    private void link(String webUser, UUID account) throws SQLException {
-        try (Connection conn = connect()) {
-            conn.setAutoCommit(false);
-            LinkedBalance.linkWeb(conn, webUser, account.toString(), "Player");
-            conn.commit();
+    @Test
+    @DisplayName("Dos usuarios que reclaman a la vez la misma cuenta nueva conservan sus monedas")
+    void concurrentClaimsKeepEveryCoin() throws Exception {
+        LinkedBalance readCommitted = new LinkedBalance(() -> {
+            Connection conn = connect();
+            conn.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            return conn;
+        });
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 25; round++) {
+                String one = UUID.randomUUID().toString();
+                String other = UUID.randomUUID().toString();
+                account(UUID.randomUUID(), one, 250);
+                account(UUID.randomUUID(), other, 70);
+                String claimed = UUID.randomUUID().toString();
+                var start = new CyclicBarrier(2);
+                var results = List.of(one, other).stream().map(user -> executor.submit(() -> {
+                    start.await();
+                    return readCommitted.transaction(conn -> LinkedBalance.linkWeb(conn, user, claimed, "Player"));
+                })).toList();
+                for (var result : results) result.get();
+                assertEquals(250, coins(one));
+                assertEquals(70, coins(other));
+            }
         }
+    }
+
+    private long coins(String webUser) throws SQLException {
+        String linked = text("SELECT gacha_balance FROM linked_accounts WHERE web_user_id = ?", webUser);
+        String pending = text("SELECT balance FROM web_balance_handoffs WHERE web_user_id = ?", webUser);
+        return ("none".equals(linked) ? 0 : Long.parseLong(linked)) + ("none".equals(pending) ? 0 : Long.parseLong(pending));
+    }
+
+    private long link(String webUser, UUID account) throws SQLException {
+        return balances.transaction(conn -> LinkedBalance.linkWeb(conn, webUser, account.toString(), "Player"));
     }
 
     private void account(UUID id, String webUser, long coins) throws SQLException {

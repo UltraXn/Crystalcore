@@ -2,24 +2,17 @@ package com.crystaltides.core.modules;
 
 import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.api.CrystalModule;
-import com.crystaltides.core.profile.CrystalProfile;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.IllegalPluginAccessException;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Map;
-import java.util.OptionalLong;
-import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
@@ -29,8 +22,6 @@ import java.util.logging.Level;
  */
 public class MarketplaceModule extends CrystalModule {
 
-    private static final int MAX_TRADE_AMOUNT = 2304;
-    private final Set<UUID> pendingTrades = ConcurrentHashMap.newKeySet();
 
     public static class MarketItem {
         private final String id;
@@ -169,215 +160,19 @@ public class MarketplaceModule extends CrystalModule {
     }
 
     public boolean sellItem(Player player, MarketItem item, int amount) {
-        if (amount <= 0 || amount > MAX_TRADE_AMOUNT) return false;
-        CrystalProfile profile = getLinkedProfile(player);
-        if (profile == null) return false;
-        int countInInventory = countItems(player, item.getMaterial());
-
-        if (countInInventory < amount) {
-            player.sendMessage(Component.text("❌ No tienes suficientes " + item.getDisplayName() + " en tu inventario (Tienes: " + countInInventory + ")", NamedTextColor.RED));
-            return false;
-        }
-
-        double unitPrice = item.getCurrentPrice();
-        long totalGain = (long) (unitPrice * amount);
-        if (totalGain <= 0) return false;
-
-        DatabaseModule database = plugin.getModuleManager().getModule(DatabaseModule.class);
-        if (database == null || !startTrade(player)) return false;
-        LinkedBalance balances = new LinkedBalance(database::getConnection);
-        String owner = profile.getWebUserId();
-
-        // The items leave first: a failure can return them, but coins already spent cannot be taken back.
-        removeItems(player, item.getMaterial(), amount);
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            OptionalLong balance = changeBalance(balances, profile, owner, totalGain);
-            boolean scheduled = runOnMain(() -> finishSale(player, item, amount, unitPrice, totalGain, balance));
-            if (!scheduled && balance.isEmpty()) logUnsettled(player, amount + "x " + item.getId() + " sin devolver");
-        });
-        return true;
-    }
-
-    private void finishSale(Player player, MarketItem item, int amount, double unitPrice, long totalGain, OptionalLong balance) {
-        pendingTrades.remove(player.getUniqueId());
-        if (balance.isEmpty()) {
-            returnItems(player, item, amount);
-            return;
-        }
-        item.registerSale(amount);
-        showBalance(player, balance.getAsLong());
-
-        player.sendMessage(Component.text("📈 Venta exitosa: ", NamedTextColor.GREEN, TextDecoration.BOLD)
-                .append(Component.text(amount + "x " + item.getDisplayName(), NamedTextColor.WHITE))
-                .append(Component.text(" por ", NamedTextColor.GRAY))
-                .append(Component.text(totalGain + " KC", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text(String.format(Locale.US, " (%.2f KC/u)", unitPrice), NamedTextColor.DARK_GRAY)));
-    }
-
-    private void returnItems(Player player, MarketItem item, int amount) {
-        if (!player.isOnline()) {
-            logUnsettled(player, amount + "x " + item.getId() + " sin devolver");
-            return;
-        }
-        ItemStack items = new ItemStack(item.getMaterial());
-        items.setAmount(amount);
-        // The inventory of a dead player is discarded when they respawn.
-        var left = player.isDead() ? java.util.List.of(items) : player.getInventory().addItem(items).values();
-        left.forEach(stack -> player.getWorld().dropItemNaturally(player.getLocation(), stack));
-        player.sendMessage(Component.text("❌ No se pudo completar la venta. Se te devolvieron los objetos.", NamedTextColor.RED));
+        return rejectTrade(player);
     }
 
     public boolean buyItem(Player player, MarketItem item, int amount) {
-        if (amount <= 0 || amount > MAX_TRADE_AMOUNT) return false;
-        CrystalProfile profile = getLinkedProfile(player);
-        if (profile == null) return false;
-        long totalCost = (long) Math.ceil(item.getCurrentPrice() * amount);
-
-        if (availableSpace(player, new ItemStack(item.getMaterial())) < amount) {
-            player.sendMessage(Component.text("❌ Tu inventario está lleno. Libera espacio antes de comprar.", NamedTextColor.RED));
-            return false;
-        }
-        DatabaseModule database = plugin.getModuleManager().getModule(DatabaseModule.class);
-        if (database == null || !startTrade(player)) return false;
-        LinkedBalance balances = new LinkedBalance(database::getConnection);
-        String owner = profile.getWebUserId();
-
-        // The coins leave first: they may have been spent on the website since the player joined.
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            OptionalLong balance = changeBalance(balances, profile, owner, -totalCost);
-            Runnable refund = () -> refund(balances, player, owner, totalCost);
-            boolean scheduled = runOnMain(() -> finishPurchase(refund, player, item, amount, totalCost, balance));
-            if (!scheduled && balance.isPresent()) refund.run();
-        });
-        return true;
+        return rejectTrade(player);
     }
 
-    private void finishPurchase(Runnable refund, Player player, MarketItem item, int amount, long totalCost,
-            OptionalLong balance) {
-        pendingTrades.remove(player.getUniqueId());
-        if (balance.isEmpty()) {
-            player.sendMessage(Component.text(String.format(Locale.US, "❌ Fondos insuficientes o saldo no disponible. Requieres %d KC", totalCost), NamedTextColor.RED));
-            return;
-        }
-        if (!giveItems(player, item, amount)) {
-            Bukkit.getScheduler().runTaskAsynchronously(plugin, refund);
-            player.sendMessage(Component.text("❌ No se pudieron entregar los objetos. Se te devolverán los KC.", NamedTextColor.RED));
-            return;
-        }
-        item.registerPurchase(amount);
-        showBalance(player, balance.getAsLong());
-
-        player.sendMessage(Component.text("📉 Compra exitosa: ", NamedTextColor.AQUA, TextDecoration.BOLD)
-                .append(Component.text(amount + "x " + item.getDisplayName(), NamedTextColor.WHITE))
-                .append(Component.text(" por ", NamedTextColor.GRAY))
-                .append(Component.text(totalCost + " KC", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text(String.format(Locale.US, " (Nuevo precio: %.2f KC/u)", item.getCurrentPrice()), NamedTextColor.DARK_GRAY)));
-    }
-
-    private boolean giveItems(Player player, MarketItem item, int amount) {
-        ItemStack items = new ItemStack(item.getMaterial());
-        if (!player.isOnline() || player.isDead() || availableSpace(player, items) < amount) return false;
-        items.setAmount(amount);
-        ItemStack[] original = player.getInventory().getStorageContents();
-        ItemStack[] restore = java.util.Arrays.stream(original)
-                .map(stack -> stack == null ? null : stack.clone()).toArray(ItemStack[]::new);
-        if (player.getInventory().addItem(items).isEmpty()) return true;
-        player.getInventory().setStorageContents(restore);
+    /**
+     * Trades are paused: they only changed the balance in memory, and a safe trade needs a persistent
+     * record to recover from disconnections and lost confirmations.
+     */
+    private boolean rejectTrade(Player player) {
+        player.sendMessage(Component.text("❌ Las operaciones de la bolsa están en pausa. Los precios son solo informativos.", NamedTextColor.RED));
         return false;
-    }
-
-    private boolean startTrade(Player player) {
-        if (pendingTrades.add(player.getUniqueId())) return true;
-        player.sendMessage(Component.text("❌ Espera a que termine tu operación anterior.", NamedTextColor.RED));
-        return false;
-    }
-
-    /** Empty if the coins did not move. */
-    private OptionalLong changeBalance(LinkedBalance balances, CrystalProfile profile, String owner, long delta) {
-        try {
-            LinkedBalance.Change change = balances.change(profile.getUuid(), owner, delta);
-            if (change.applied()) return OptionalLong.of(change.balance());
-            // The website can move the link while the player is online: the next attempt uses the current one.
-            profile.setWebUserId(change.webUserId());
-        } catch (SQLException | ArithmeticException e) {
-            plugin.getLogger().log(Level.WARNING, "No se pudo mover el saldo de " + profile.getUuid() + " (" + delta + " KC)", e);
-        }
-        return OptionalLong.empty();
-    }
-
-    private void refund(LinkedBalance balances, Player player, String owner, long amount) {
-        try {
-            balances.refund(player.getUniqueId(), owner, amount);
-        } catch (SQLException | ArithmeticException e) {
-            plugin.getLogger().log(Level.WARNING, "No se pudo devolver el saldo", e);
-            logUnsettled(player, amount + " KC sin devolver a " + owner);
-        }
-    }
-
-    private void logUnsettled(Player player, String what) {
-        plugin.getLogger().severe("Operación de mercado por revisar para " + player.getUniqueId() + ": " + what);
-    }
-
-    /** False if the plugin is shutting down and the task will not run. */
-    private boolean runOnMain(Runnable task) {
-        try {
-            Bukkit.getScheduler().runTask(plugin, task);
-            return true;
-        } catch (IllegalPluginAccessException e) {
-            return false;
-        }
-    }
-
-    private void showBalance(Player player, long balance) {
-        CrystalProfile profile = getLinkedProfile(player);
-        if (profile != null) profile.setKillucoins(balance);
-    }
-
-    private CrystalProfile getLinkedProfile(Player player) {
-        ProfileModule profiles = plugin.getModuleManager().getModule(ProfileModule.class);
-        CrystalProfile profile = profiles == null ? null : profiles.getProfile(player.getUniqueId());
-        return profile != null && profile.isLinked() ? profile : null;
-    }
-
-    private int availableSpace(Player player, ItemStack item) {
-        var inventory = player.getInventory();
-        int limit = Math.min(inventory.getMaxStackSize(), item.getMaxStackSize());
-        int capacity = 0;
-        for (ItemStack stack : inventory.getStorageContents()) {
-            if (stack == null || stack.getType().isAir()) {
-                capacity += limit;
-            } else if (stack.isSimilar(item)) {
-                capacity += Math.max(0, limit - stack.getAmount());
-            }
-        }
-        return capacity;
-    }
-
-    private int countItems(Player player, Material material) {
-        int count = 0;
-        for (ItemStack stack : player.getInventory().getStorageContents()) {
-            if (stack != null && stack.getType() == material && !stack.hasItemMeta()) {
-                count += stack.getAmount();
-            }
-        }
-        return count;
-    }
-
-    private void removeItems(Player player, Material material, int amountToRemove) {
-        int left = amountToRemove;
-        ItemStack[] contents = player.getInventory().getStorageContents();
-        for (int i = 0; i < contents.length; i++) {
-            ItemStack stack = contents[i];
-            if (stack != null && stack.getType() == material && !stack.hasItemMeta()) {
-                if (stack.getAmount() <= left) {
-                    left -= stack.getAmount();
-                    player.getInventory().setItem(i, null);
-                } else {
-                    stack.setAmount(stack.getAmount() - left);
-                    left = 0;
-                }
-                if (left <= 0) break;
-            }
-        }
     }
 }

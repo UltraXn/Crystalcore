@@ -5,14 +5,12 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.LinkedHashSet;
-import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * KilluCoins of linked accounts. The website changes linked_accounts.gacha_balance while the
- * player is online, so every write here is a transaction over the stored value and never a
- * copy of the balance kept in memory.
+ * Moves the KilluCoins of linked_accounts.gacha_balance with their web user when a link changes.
  *
  * <p>Without a link, a web user's coins live in the website's own database, which the plugin
  * cannot reach. web_balance_handoffs tells the website what is left to move for each web user:
@@ -31,7 +29,8 @@ final class LinkedBalance {
             """;
 
     private static final String SELECT_ACCOUNT =
-            "SELECT minecraft_uuid, web_user_id, COALESCE(gacha_balance, 0) AS balance, unlocked_tiers FROM linked_accounts ";
+            "SELECT minecraft_uuid, web_user_id, discord_id, discord_tag, "
+                    + "COALESCE(gacha_balance, 0) AS balance, unlocked_tiers FROM linked_accounts ";
 
     @FunctionalInterface
     interface ConnectionSource {
@@ -39,14 +38,12 @@ final class LinkedBalance {
     }
 
     @FunctionalInterface
-    private interface Transaction<T> {
+    interface Transaction<T> {
         T run(Connection conn) throws SQLException;
     }
 
-    private record Account(String minecraftUuid, String webUserId, long balance, String unlockedTiers) {}
-
-    /** Result of {@link #change}: the stored balance and owner, whether or not the coins moved. */
-    record Change(boolean applied, long balance, String webUserId) {}
+    private record Account(String minecraftUuid, String webUserId, String discordId, String discordTag, long balance,
+            String unlockedTiers) {}
 
     private static final int DEADLOCK = 1213;
     private static final int ATTEMPTS = 3;
@@ -58,89 +55,55 @@ final class LinkedBalance {
     }
 
     /**
-     * Adds {@code delta} if the account still belongs to {@code webUserId} (null without a web link) and
-     * has enough coins. The link can change while a trade waits for its turn.
+     * Links the Minecraft account to the web user inside the caller's transaction and returns the
+     * balance of the account. The web user's coins, tiers and Discord follow them, as on the website,
+     * and the coins of a previous owner of the account stay with that owner.
      */
-    Change change(UUID minecraftUuid, String webUserId, long delta) throws SQLException {
-        return transaction(conn -> {
-            Account account = lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid.toString());
-            if (account == null) return new Change(false, 0, null);
-            if (!Objects.equals(account.webUserId(), webUserId) || (delta < 0 && account.balance() < -delta)) {
-                return new Change(false, account.balance(), account.webUserId());
-            }
-            long balance = Math.addExact(account.balance(), delta);
-            setBalance(conn, account, balance);
-            return new Change(true, balance, webUserId);
-        });
-    }
-
-    /** Returns coins to the web user who paid them, wherever their balance lives now. */
-    void refund(UUID minecraftUuid, String webUserId, long amount) throws SQLException {
-        transaction(conn -> {
-            // Coins paid without a web user belong to the Minecraft account.
-            Account account = webUserId == null
-                    ? lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid.toString())
-                    : lock(conn, "WHERE web_user_id = ? FOR UPDATE", webUserId);
-            if (account != null) {
-                setBalance(conn, account, Math.addExact(account.balance(), amount));
-            } else if (webUserId != null) {
-                handOff(conn, webUserId, amount);
-            } else {
-                throw new SQLException("No account to refund");
-            }
-            return null;
-        });
-    }
-
-    private static void setBalance(Connection conn, Account account, long balance) throws SQLException {
-        update(conn, "UPDATE linked_accounts SET gacha_balance = ? WHERE minecraft_uuid = ?",
-                balance, account.minecraftUuid());
-    }
-
-    /**
-     * Links the Minecraft account to the web user inside the caller's transaction. The web user's
-     * coins and tiers follow them, and those of a previous owner of the account stay with that owner.
-     */
-    static void linkWeb(Connection conn, String webUserId, String minecraftUuid, String playerName)
+    static long linkWeb(Connection conn, String webUserId, String minecraftUuid, String playerName)
             throws SQLException {
         // Same lock order as the website: the web user's row first, then the Minecraft account.
         Account current = lock(conn, "WHERE web_user_id = ? FOR UPDATE", webUserId);
-        if (current != null && minecraftUuid.equals(current.minecraftUuid())) {
+        Account target = lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid);
+        // The database compares ids ignoring case, so compare the stored ones.
+        if (current != null && target != null && target.webUserId() != null
+                && target.webUserId().equals(current.webUserId())) {
             update(conn, "UPDATE linked_accounts SET minecraft_name = ? WHERE minecraft_uuid = ?",
                     playerName, minecraftUuid);
-            return;
-        }
-        Account target = lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid);
-
-        long balance = 0;
-        String tiers = null;
-        if (target != null && target.webUserId() != null) {
-            handOff(conn, target.webUserId(), target.balance());
-        } else if (target != null) {
-            balance = target.balance();
-            tiers = target.unlockedTiers();
+            return current.balance();
         }
 
+        // What is on an account without a web user belongs to the Minecraft account being linked.
+        Account own = target != null && target.webUserId() == null ? target : null;
+        if (target != null && own == null) handOff(conn, target.webUserId(), target.balance());
         if (current != null) {
-            balance = Math.addExact(balance, current.balance());
-            tiers = mergeTiers(tiers, current.unlockedTiers());
-            update(conn, "UPDATE linked_accounts SET web_user_id = NULL, gacha_balance = 0, unlocked_tiers = NULL "
-                    + "WHERE web_user_id = ?", webUserId);
+            update(conn, "UPDATE linked_accounts SET web_user_id = NULL, discord_id = NULL, discord_tag = NULL, "
+                    + "gacha_balance = 0, unlocked_tiers = NULL WHERE web_user_id = ?", webUserId);
         }
 
-        update(conn, "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, web_user_id, gacha_balance, unlocked_tiers) "
-                + "VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE minecraft_name = VALUES(minecraft_name), "
-                + "web_user_id = VALUES(web_user_id), gacha_balance = VALUES(gacha_balance), "
-                + "unlocked_tiers = VALUES(unlocked_tiers)", minecraftUuid, playerName, webUserId, balance, tiers);
+        long balance = Math.addExact(own == null ? 0 : own.balance(), current == null ? 0 : current.balance());
+        String tiers = mergeTiers(own == null ? null : own.unlockedTiers(),
+                current == null ? null : current.unlockedTiers());
+        Account discord = current != null && current.discordId() != null ? current : own;
+        update(conn, "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, web_user_id, discord_id, discord_tag, "
+                + "gacha_balance, unlocked_tiers) VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE "
+                + "minecraft_name = VALUES(minecraft_name), web_user_id = VALUES(web_user_id), "
+                + "discord_id = VALUES(discord_id), discord_tag = VALUES(discord_tag), "
+                + "gacha_balance = VALUES(gacha_balance), unlocked_tiers = VALUES(unlocked_tiers)",
+                minecraftUuid, playerName, webUserId, discord == null ? null : discord.discordId(),
+                discord == null ? null : discord.discordTag(), balance, tiers);
         if (current == null) collect(conn, webUserId, minecraftUuid);
+        return lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid).balance();
     }
 
-    /** Removes the web and Discord links, keeping the row and its stats. False if there was no link. */
-    boolean unlink(UUID minecraftUuid) throws SQLException {
+    /**
+     * Removes the web and Discord links, keeping the row and its stats. Returns the coins that stay with
+     * the Minecraft account, or empty if there was no link.
+     */
+    OptionalLong unlink(UUID minecraftUuid) throws SQLException {
         return transaction(conn -> {
             Account account = lock(conn, "WHERE minecraft_uuid = ? AND (web_user_id IS NOT NULL OR discord_id IS NOT NULL) "
                     + "FOR UPDATE", minecraftUuid.toString());
-            if (account == null) return false;
+            if (account == null) return OptionalLong.empty();
             if (account.webUserId() != null) {
                 handOff(conn, account.webUserId(), account.balance());
                 update(conn, "UPDATE linked_accounts SET gacha_balance = 0, unlocked_tiers = NULL WHERE minecraft_uuid = ?",
@@ -148,7 +111,7 @@ final class LinkedBalance {
             }
             update(conn, "UPDATE linked_accounts SET web_user_id = NULL, discord_id = NULL, discord_tag = NULL "
                     + "WHERE minecraft_uuid = ?", minecraftUuid.toString());
-            return true;
+            return OptionalLong.of(account.webUserId() == null ? account.balance() : 0);
         });
     }
 
@@ -186,7 +149,7 @@ final class LinkedBalance {
             query.setString(1, key);
             try (ResultSet row = query.executeQuery()) {
                 return row.next() ? new Account(row.getString("minecraft_uuid"), row.getString("web_user_id"),
-                        row.getLong("balance"), row.getString("unlocked_tiers")) : null;
+                        row.getString("discord_id"), row.getString("discord_tag"), row.getLong("balance"), row.getString("unlocked_tiers")) : null;
             }
         }
     }
@@ -200,7 +163,8 @@ final class LinkedBalance {
         }
     }
 
-    private <T> T transaction(Transaction<T> operation) throws SQLException {
+    /** Runs the whole operation again after a deadlock, so it must not have effects outside the database. */
+    <T> T transaction(Transaction<T> operation) throws SQLException {
         for (int attempt = 1; ; attempt++) {
             try {
                 return attempt(operation);
@@ -212,6 +176,8 @@ final class LinkedBalance {
 
     private <T> T attempt(Transaction<T> operation) throws SQLException {
         try (Connection conn = connections.get()) {
+            // The locks on rows that do not exist yet need this level, whatever the server default is.
+            conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
             conn.setAutoCommit(false);
             try {
                 T result = operation.run(conn);
