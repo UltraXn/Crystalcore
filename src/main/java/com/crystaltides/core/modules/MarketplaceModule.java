@@ -4,9 +4,6 @@ import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.api.CrystalModule;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.entity.Player;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -19,9 +16,10 @@ import java.util.logging.Level;
 /**
  * Módulo de Bolsa de Valores Dinámica de Recursos (Marketplace).
  * Gestiona precios fluctuantes basados en oferta y demanda, persistidos en la base de datos.
+ * Las operaciones están en pausa: solo cambiaban el saldo en memoria, y una operación segura necesita un
+ * registro persistente para recuperarse de desconexiones y confirmaciones perdidas.
  */
 public class MarketplaceModule extends CrystalModule {
-
 
     public static class MarketItem {
         private final String id;
@@ -157,22 +155,5 @@ public class MarketplaceModule extends CrystalModule {
                 plugin.getLogger().log(Level.WARNING, "Error al sincronizar cotizaciones del mercado", e);
             }
         }, interval, interval);
-    }
-
-    public boolean sellItem(Player player, MarketItem item, int amount) {
-        return rejectTrade(player);
-    }
-
-    public boolean buyItem(Player player, MarketItem item, int amount) {
-        return rejectTrade(player);
-    }
-
-    /**
-     * Trades are paused: they only changed the balance in memory, and a safe trade needs a persistent
-     * record to recover from disconnections and lost confirmations.
-     */
-    private boolean rejectTrade(Player player) {
-        player.sendMessage(Component.text(plugin.marketText(player, "paused"), NamedTextColor.RED));
-        return false;
     }
 }

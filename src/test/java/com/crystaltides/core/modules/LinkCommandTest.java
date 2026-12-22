@@ -20,6 +20,8 @@ import java.sql.SQLException;
 import java.util.UUID;
 import java.util.logging.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
@@ -123,6 +125,10 @@ class LinkCommandTest {
         run("link", "ABC123");
         verify(player).sendMessage(contains("Error"));
         verify(profiles, never()).refreshLinks();
+        assertEquals(Long.MAX_VALUE, number("SELECT gacha_balance FROM linked_accounts WHERE web_user_id = '" + user + "'"));
+        assertEquals(1, number("SELECT gacha_balance FROM linked_accounts WHERE minecraft_uuid = '" + id
+                + "' AND web_user_id IS NULL"));
+        assertEquals(1, number("SELECT COUNT(*) FROM universal_links WHERE code = 'ABC123'"));
     }
 
     private void run(String name, String... args) {
@@ -133,6 +139,13 @@ class LinkCommandTest {
 
     private static void code(String webUser) throws SQLException {
         execute("INSERT INTO universal_links VALUES ('ABC123', 'web', '" + webUser + "', " + Long.MAX_VALUE + ")");
+    }
+
+    private static long number(String sql) throws SQLException {
+        try (Connection conn = connect(); var statement = conn.createStatement(); var row = statement.executeQuery(sql)) {
+            assertTrue(row.next());
+            return row.getLong(1);
+        }
     }
 
     private static void execute(String sql) throws SQLException {

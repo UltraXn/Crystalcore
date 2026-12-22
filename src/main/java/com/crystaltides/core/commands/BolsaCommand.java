@@ -44,45 +44,12 @@ public class BolsaCommand implements CommandExecutor, TabCompleter {
 
         String sub = args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
-            case "sell", "vender" -> handleTrade(player, market, "sell", args, false);
-            case "buy", "comprar" -> handleTrade(player, market, "buy", args, true);
+            case "sell", "vender", "buy", "comprar" ->
+                    player.sendMessage(Component.text(plugin.marketText(player, "paused"), NamedTextColor.RED));
             default -> player.sendMessage(Component.text("Uso: /bolsa", NamedTextColor.YELLOW));
         }
 
         return true;
-    }
-
-    private void handleTrade(Player player, MarketplaceModule market, String action, String[] args, boolean isBuy) {
-        if (args.length < 2) {
-            player.sendMessage(Component.text("Uso: /bolsa " + action + " <recurso> [cantidad]", NamedTextColor.RED));
-            return;
-        }
-        MarketItem item = market.getItem(args[1]);
-        if (item == null) {
-            player.sendMessage(Component.text("❌ Recurso no válido. Usa /bolsa para ver el catálogo.", NamedTextColor.RED));
-            return;
-        }
-        int amount = parseAmount(player, args);
-        if (amount <= 0) {
-            return;
-        }
-        if (isBuy) {
-            market.buyItem(player, item, amount);
-        } else {
-            market.sellItem(player, item, amount);
-        }
-    }
-
-    private int parseAmount(Player player, String[] args) {
-        if (args.length < 3) {
-            return 1;
-        }
-        try {
-            return Integer.parseInt(args[2]);
-        } catch (NumberFormatException e) {
-            player.sendMessage(Component.text("❌ Cantidad inválida.", NamedTextColor.RED));
-            return -1;
-        }
     }
 
     private void displayMarketOverview(Player player, MarketplaceModule market) {
