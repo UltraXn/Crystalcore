@@ -2,9 +2,9 @@ package com.crystaltides.core.commands;
 
 import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.modules.MarketplaceModule;
-import com.crystaltides.core.modules.MarketplaceModule.MarketItem;
 import com.crystaltides.core.managers.ModuleManager;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -33,6 +33,7 @@ class BolsaCommandTest {
         mockCmd = mock(Command.class);
 
         when(plugin.getModuleManager()).thenReturn(moduleManager);
+        when(plugin.marketText(any(CommandSender.class), eq("paused"))).thenReturn("pausa");
         when(moduleManager.getModule(MarketplaceModule.class)).thenReturn(market);
         when(market.isEnabled()).thenReturn(true);
 
@@ -82,39 +83,14 @@ class BolsaCommandTest {
     }
 
     @Test
-    @DisplayName("Maneja compra y venta válidas en el mercado")
-    void testBuyAndSellTrade() {
-        Player player = mock(Player.class);
-        MarketItem item = mock(MarketItem.class);
-        when(market.getItem("diamante")).thenReturn(item);
-
-        // Compra con cantidad especificada
-        command.onCommand(player, mockCmd, "bolsa", new String[]{"buy", "diamante", "5"});
-        verify(market).buyItem(player, item, 5);
-
-        // Venta con cantidad por defecto (1)
-        command.onCommand(player, mockCmd, "bolsa", new String[]{"sell", "diamante"});
-        verify(market).sellItem(player, item, 1);
-    }
-
-    @Test
-    @DisplayName("Maneja validación de argumentos insuficientes o ítem no existente")
-    void testTradeInvalidArgs() {
-        Player player = mock(Player.class);
-
-        // Sin recurso especificado
-        command.onCommand(player, mockCmd, "bolsa", new String[]{"buy"});
-        verify(player).sendMessage(any(Component.class));
-
-        // Recurso inexistente
-        when(market.getItem("inexistente")).thenReturn(null);
-        command.onCommand(player, mockCmd, "bolsa", new String[]{"buy", "inexistente"});
-        verify(player, atLeast(2)).sendMessage(any(Component.class));
-
-        // Cantidad con formato numérico inválido
-        MarketItem item = mock(MarketItem.class);
-        when(market.getItem("oro")).thenReturn(item);
-        command.onCommand(player, mockCmd, "bolsa", new String[]{"buy", "oro", "no_es_numero"});
-        verify(market, never()).buyItem(eq(player), eq(item), anyInt());
+    @DisplayName("Comprar y vender solo muestran el aviso de pausa")
+    void testTradesArePaused() {
+        for (String action : new String[]{"buy", "sell", "comprar", "vender"}) {
+            Player player = mock(Player.class);
+            command.onCommand(player, mockCmd, "bolsa", new String[]{action});
+            command.onCommand(player, mockCmd, "bolsa", new String[]{action, "diamante", "5"});
+            verify(player, times(2)).sendMessage(Component.text("pausa", NamedTextColor.RED));
+            verifyNoMoreInteractions(ignoreStubs(player));
+        }
     }
 }

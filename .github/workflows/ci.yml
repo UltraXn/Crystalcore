@@ -10,6 +10,21 @@ jobs:
   java-qa:
     name: Build & Verify (Java)
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: crystalcore_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      CT_TEST_JDBC: jdbc:mysql://127.0.0.1:3306/crystalcore_test?user=root&useSSL=false&allowPublicKeyRetrieval=true
     steps:
       - name: Checkout
         uses: actions/checkout@v4

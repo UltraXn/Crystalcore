@@ -2,34 +2,24 @@ package com.crystaltides.core.modules;
 
 import com.crystaltides.core.CrystalCore;
 import com.crystaltides.core.api.CrystalModule;
-import com.crystaltides.core.profile.CrystalProfile;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Map;
-import java.util.OptionalLong;
-import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 /**
  * Módulo de Bolsa de Valores Dinámica de Recursos (Marketplace).
  * Gestiona precios fluctuantes basados en oferta y demanda, persistidos en la base de datos.
+ * Las operaciones están en pausa: solo cambiaban el saldo en memoria, y una operación segura necesita un
+ * registro persistente para recuperarse de desconexiones y confirmaciones perdidas.
  */
 public class MarketplaceModule extends CrystalModule {
-
-    private static final int MAX_TRADE_AMOUNT = 2304;
-    private final Set<UUID> pendingTrades = ConcurrentHashMap.newKeySet();
 
     public static class MarketItem {
         private final String id;
@@ -165,121 +155,5 @@ public class MarketplaceModule extends CrystalModule {
                 plugin.getLogger().log(Level.WARNING, "Error al sincronizar cotizaciones del mercado", e);
             }
         }, interval, interval);
-    }
-
-    public boolean sellItem(Player player, MarketItem item, int amount) {
-        if (amount <= 0 || amount > MAX_TRADE_AMOUNT) return false;
-        CrystalProfile profile = getLinkedProfile(player);
-        if (profile == null) return false;
-        int countInInventory = countItems(player, item.getMaterial());
-
-        if (countInInventory < amount) {
-            player.sendMessage(Component.text("❌ No tienes suficientes " + item.getDisplayName() + " en tu inventario (Tienes: " + countInInventory + ")", NamedTextColor.RED));
-            return false;
-        }
-
-        double unitPrice = item.getCurrentPrice();
-        long totalGain = (long) (unitPrice * amount);
-        if (totalGain <= 0 || profile.getKillucoins() > Long.MAX_VALUE - totalGain) return false;
-
-        removeItems(player, item.getMaterial(), amount);
-        item.registerSale(amount);
-
-        profile.setKillucoins(profile.getKillucoins() + totalGain);
-
-        player.sendMessage(Component.text("📈 Venta exitosa: ", NamedTextColor.GREEN, TextDecoration.BOLD)
-                .append(Component.text(amount + "x " + item.getDisplayName(), NamedTextColor.WHITE))
-                .append(Component.text(" por ", NamedTextColor.GRAY))
-                .append(Component.text(totalGain + " KC", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text(String.format(Locale.US, " (%.2f KC/u)", unitPrice), NamedTextColor.DARK_GRAY)));
-
-        return true;
-    }
-
-    public boolean buyItem(Player player, MarketItem item, int amount) {
-        if (amount <= 0 || amount > MAX_TRADE_AMOUNT) return false;
-        CrystalProfile profile = getLinkedProfile(player);
-        if (profile == null) return false;
-        long currentBalance = profile.getKillucoins();
-        double unitPrice = item.getCurrentPrice();
-        long totalCost = (long) Math.ceil(unitPrice * amount);
-
-        if (currentBalance < totalCost) {
-            player.sendMessage(Component.text(String.format(Locale.US, "❌ Fondos insuficientes. Requieres %d KC (Tienes: %d KC)", totalCost, currentBalance), NamedTextColor.RED));
-            return false;
-        }
-
-        ItemStack itemStack = new ItemStack(item.getMaterial());
-        if (availableSpace(player, itemStack) < amount) {
-            player.sendMessage(Component.text("❌ Tu inventario está lleno. Libera espacio antes de comprar.", NamedTextColor.RED));
-            return false;
-        }
-
-        ItemStack[] original = player.getInventory().getStorageContents();
-        ItemStack[] restore = java.util.Arrays.stream(original)
-                .map(stack -> stack == null ? null : stack.clone()).toArray(ItemStack[]::new);
-        itemStack.setAmount(amount);
-        if (!player.getInventory().addItem(itemStack).isEmpty()) {
-            player.getInventory().setStorageContents(restore);
-            return false;
-        }
-        profile.setKillucoins(currentBalance - totalCost);
-        item.registerPurchase(amount);
-
-        player.sendMessage(Component.text("📉 Compra exitosa: ", NamedTextColor.AQUA, TextDecoration.BOLD)
-                .append(Component.text(amount + "x " + item.getDisplayName(), NamedTextColor.WHITE))
-                .append(Component.text(" por ", NamedTextColor.GRAY))
-                .append(Component.text(totalCost + " KC", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text(String.format(Locale.US, " (Nuevo precio: %.2f KC/u)", item.getCurrentPrice()), NamedTextColor.DARK_GRAY)));
-
-        return true;
-    }
-
-    private CrystalProfile getLinkedProfile(Player player) {
-        ProfileModule profiles = plugin.getModuleManager().getModule(ProfileModule.class);
-        CrystalProfile profile = profiles == null ? null : profiles.getProfile(player.getUniqueId());
-        return profile != null && profile.isLinked() ? profile : null;
-    }
-
-    private int availableSpace(Player player, ItemStack item) {
-        var inventory = player.getInventory();
-        int limit = Math.min(inventory.getMaxStackSize(), item.getMaxStackSize());
-        int capacity = 0;
-        for (ItemStack stack : inventory.getStorageContents()) {
-            if (stack == null || stack.getType().isAir()) {
-                capacity += limit;
-            } else if (stack.isSimilar(item)) {
-                capacity += Math.max(0, limit - stack.getAmount());
-            }
-        }
-        return capacity;
-    }
-
-    private int countItems(Player player, Material material) {
-        int count = 0;
-        for (ItemStack stack : player.getInventory().getStorageContents()) {
-            if (stack != null && stack.getType() == material && !stack.hasItemMeta()) {
-                count += stack.getAmount();
-            }
-        }
-        return count;
-    }
-
-    private void removeItems(Player player, Material material, int amountToRemove) {
-        int left = amountToRemove;
-        ItemStack[] contents = player.getInventory().getStorageContents();
-        for (int i = 0; i < contents.length; i++) {
-            ItemStack stack = contents[i];
-            if (stack != null && stack.getType() == material && !stack.hasItemMeta()) {
-                if (stack.getAmount() <= left) {
-                    left -= stack.getAmount();
-                    player.getInventory().setItem(i, null);
-                } else {
-                    stack.setAmount(stack.getAmount() - left);
-                    left = 0;
-                }
-                if (left <= 0) break;
-            }
-        }
     }
 }

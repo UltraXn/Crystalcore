@@ -120,6 +120,11 @@ public class DatabaseModule extends CrystalModule {
                 ps.execute();
             }
 
+            // Coins that a link change leaves for the website to move (see LinkedBalance)
+            try (PreparedStatement ps = conn.prepareStatement(LinkedBalance.CREATE_HANDOFFS)) {
+                ps.execute();
+            }
+
             // Secure Queue Table
             try (PreparedStatement ps = conn.prepareStatement(
                     "CREATE TABLE IF NOT EXISTS web_pending_commands (" +

@@ -138,6 +138,12 @@ public class CrystalCore extends JavaPlugin {
         return getConfig().getString(KEY_LANG, "es");
     }
 
+    public String marketText(CommandSender sender, String key) {
+        String locale = "en".equalsIgnoreCase(getPlayerLanguage(sender)) ? "en" : "es";
+        // Without a fallback argument, servers with an older config.yml get the text of the bundled one.
+        return getConfig().getString("messages.marketplace." + locale + "." + key);
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         String msgPrefix = getConfig().getString("messages.prefix", "§b§l[CrystalCore] §8» §7");

@@ -166,141 +166,91 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         return false;
     }
 
+    private void refreshProfiles() {
+        ProfileModule pm = profileModule != null ? profileModule : plugin.getModuleManager().getModule(ProfileModule.class);
+        if (pm != null && pm.isEnabled()) pm.refreshLinks();
+    }
+
+    private record LinkResult(boolean linked, String message) {}
+
     private void handleLinkCode(Player player, String code) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            try (Connection conn = databaseModule.getConnection()) {
-                conn.setAutoCommit(false);
-                String source;
-                String sourceId;
-
-                try (PreparedStatement stmt = conn
-                        .prepareStatement("SELECT source, source_id, expires_at FROM universal_links WHERE code = ? FOR UPDATE")) {
-                    stmt.setString(1, code.toUpperCase(Locale.ROOT));
-                    try (ResultSet rs = stmt.executeQuery()) {
-                        if (rs.next()) {
-                            if (System.currentTimeMillis() > rs.getLong("expires_at")) {
-                                conn.rollback();
-                                player.sendMessage("§cCódigo expirado.");
-                                return;
-                            }
-                            source = rs.getString("source");
-                            sourceId = rs.getString("source_id");
-                        } else {
-                            conn.rollback();
-                            player.sendMessage("§cCódigo inválido.");
-                            return;
-                        }
-                    }
-                }
-
-                if (sourceId != null && (SOURCE_WEB.equalsIgnoreCase(source) || SOURCE_DISCORD.equalsIgnoreCase(source))) {
-                    processLinkAttempt(player, conn, source, sourceId, code);
-                    conn.commit();
-                    Bukkit.getScheduler().runTask(plugin, () -> {
-                        updateProfileOnLink(player, source, sourceId);
-                        player.sendMessage("§a¡Cuenta vinculada con " + source + " exitosamente!");
-                    });
-                } else {
-                    conn.rollback();
-                    player.sendMessage("§cCódigo inválido.");
-                }
-            } catch (SQLException e) {
+            try {
+                LinkResult result = new LinkedBalance(databaseModule::getConnection)
+                        .transaction(conn -> redeemLinkCode(conn, player, code));
+                if (result.linked()) refreshProfiles();
+                player.sendMessage(result.message());
+            } catch (SQLException | ArithmeticException e) {
                 player.sendMessage("§cError de base de datos durante el enlace.");
-                plugin.getLogger().log(Level.WARNING, "Error durante enlace de cuenta para {0}", player.getName());
+                plugin.getLogger().log(Level.WARNING, "Error durante enlace de cuenta para " + player.getName(), e);
             }
         });
+    }
+
+    private LinkResult redeemLinkCode(Connection conn, Player player, String code) throws SQLException {
+        String source;
+        String sourceId;
+        try (PreparedStatement stmt = conn
+                .prepareStatement("SELECT source, source_id, expires_at FROM universal_links WHERE code = ? FOR UPDATE")) {
+            stmt.setString(1, code.toUpperCase(Locale.ROOT));
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (!rs.next()) return new LinkResult(false, "§cCódigo inválido.");
+                if (System.currentTimeMillis() > rs.getLong("expires_at")) {
+                    return new LinkResult(false, "§cCódigo expirado.");
+                }
+                source = rs.getString("source");
+                sourceId = rs.getString("source_id");
+            }
+        }
+        if (sourceId == null || !(SOURCE_WEB.equalsIgnoreCase(source) || SOURCE_DISCORD.equalsIgnoreCase(source))) {
+            return new LinkResult(false, "§cCódigo inválido.");
+        }
+
+        if (SOURCE_WEB.equalsIgnoreCase(source)) {
+            LinkedBalance.linkWeb(conn, sourceId, player.getUniqueId().toString(), player.getName());
+        } else {
+            linkDiscord(conn, sourceId, player.getUniqueId().toString(), player.getName());
+        }
+        cleanUpAfterLink(conn, code);
+        return new LinkResult(true, "§a¡Cuenta vinculada con " + source + " exitosamente!");
     }
 
     private static final String SOURCE_DISCORD = "discord";
     private static final String SOURCE_WEB = "web";
 
-    private void processLinkAttempt(Player player, Connection conn, String source, String sourceId, String code)
-            throws SQLException {
-
-        String uuidStr = player.getUniqueId().toString();
-        String playerName = player.getName();
-
-        cleanPreviousLinks(conn, source, sourceId, uuidStr);
-        executeLinkInsert(conn, source, sourceId, code, uuidStr, playerName);
-    }
-
-    private void cleanPreviousLinks(Connection conn, String source, String sourceId, String uuidStr) throws SQLException {
-        if (SOURCE_DISCORD.equalsIgnoreCase(source)) {
-            try (PreparedStatement clean = conn.prepareStatement(
-                    "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE discord_id = ?")) {
-                clean.setString(1, sourceId);
-                clean.executeUpdate();
-            }
-            try (PreparedStatement clean = conn.prepareStatement(
-                    "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE minecraft_uuid = ?")) {
-                clean.setString(1, uuidStr);
-                clean.executeUpdate();
-            }
-        } else if (SOURCE_WEB.equalsIgnoreCase(source)) {
-            try (PreparedStatement clean = conn
-                    .prepareStatement("UPDATE linked_accounts SET web_user_id = NULL WHERE web_user_id = ?")) {
-                clean.setString(1, sourceId);
-                clean.executeUpdate();
-            }
-            try (PreparedStatement clean = conn
-                    .prepareStatement("UPDATE linked_accounts SET web_user_id = NULL WHERE minecraft_uuid = ?")) {
-                clean.setString(1, uuidStr);
-                clean.executeUpdate();
-            }
+    private void linkDiscord(Connection conn, String discordId, String uuidStr, String playerName) throws SQLException {
+        try (PreparedStatement clean = conn.prepareStatement(
+                "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE discord_id = ?")) {
+            clean.setString(1, discordId);
+            clean.executeUpdate();
         }
-    }
-
-    private String getLinkInsertQuery(String source) {
-        if (SOURCE_DISCORD.equalsIgnoreCase(source)) {
-            return "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, discord_id) VALUES (?, ?, ?) "
-                    + "ON DUPLICATE KEY UPDATE minecraft_name = ?, discord_id = ?";
+        try (PreparedStatement clean = conn.prepareStatement(
+                "UPDATE linked_accounts SET discord_id = NULL, discord_tag = NULL WHERE minecraft_uuid = ?")) {
+            clean.setString(1, uuidStr);
+            clean.executeUpdate();
         }
-        if (SOURCE_WEB.equalsIgnoreCase(source)) {
-            return "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, web_user_id) VALUES (?, ?, ?) "
-                    + "ON DUPLICATE KEY UPDATE minecraft_name = ?, web_user_id = ?";
-        }
-        return "";
-    }
-
-    private void updateProfileOnLink(Player player, String source, String sourceId) {
-        ProfileModule pm = profileModule != null ? profileModule : plugin.getModuleManager().getModule(ProfileModule.class);
-        if (pm == null) return;
-        CrystalProfile profile = pm.getProfile(player.getUniqueId());
-        if (profile == null) return;
-
-        profile.setLinked(true);
-        if (SOURCE_DISCORD.equalsIgnoreCase(source)) {
-            profile.setDiscordId(sourceId);
-        } else if (SOURCE_WEB.equalsIgnoreCase(source)) {
-            profile.setWebUserId(sourceId);
-        }
-    }
-
-    private void executeLinkInsert(Connection conn, String source, String sourceId, String code,
-            String uuidStr, String playerName) throws SQLException {
-        String query = getLinkInsertQuery(source);
-        if (query.isEmpty()) {
-            return;
-        }
-
-        try (PreparedStatement insert = conn.prepareStatement(query)) {
+        try (PreparedStatement insert = conn.prepareStatement(
+                "INSERT INTO linked_accounts (minecraft_uuid, minecraft_name, discord_id) VALUES (?, ?, ?) "
+                        + "ON DUPLICATE KEY UPDATE minecraft_name = ?, discord_id = ?")) {
             insert.setString(1, uuidStr);
             insert.setString(2, playerName);
-            insert.setString(3, sourceId);
+            insert.setString(3, discordId);
             insert.setString(4, playerName);
-            insert.setString(5, sourceId);
+            insert.setString(5, discordId);
             insert.executeUpdate();
+        }
+    }
 
-            try (PreparedStatement cleanupEmpty = conn.prepareStatement(
-                    "DELETE FROM linked_accounts WHERE minecraft_uuid IS NULL AND discord_id IS NULL AND web_user_id IS NULL")) {
-                cleanupEmpty.executeUpdate();
-            }
+    private void cleanUpAfterLink(Connection conn, String code) throws SQLException {
+        try (PreparedStatement cleanupEmpty = conn.prepareStatement(
+                "DELETE FROM linked_accounts WHERE minecraft_uuid IS NULL AND discord_id IS NULL AND web_user_id IS NULL")) {
+            cleanupEmpty.executeUpdate();
+        }
 
-            try (PreparedStatement cleanupCode = conn
-                    .prepareStatement("DELETE FROM universal_links WHERE code = ?")) {
-                cleanupCode.setString(1, code.toUpperCase(Locale.ROOT));
-                cleanupCode.executeUpdate();
-            }
+        try (PreparedStatement cleanupCode = conn
+                .prepareStatement("DELETE FROM universal_links WHERE code = ?")) {
+            cleanupCode.setString(1, code.toUpperCase(Locale.ROOT));
+            cleanupCode.executeUpdate();
         }
     }
 
@@ -343,29 +293,14 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         });
     }
 
-    private void updateProfileOnUnlink(Player player) {
-        ProfileModule pm = profileModule != null ? profileModule : plugin.getModuleManager().getModule(ProfileModule.class);
-        if (pm == null) return;
-        CrystalProfile profile = pm.getProfile(player.getUniqueId());
-        if (profile == null) return;
-
-        profile.setLinked(false);
-        profile.setDiscordId(null);
-        profile.setWebUserId(null);
-    }
-
     private void handleUnlink(Player player) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> performUnlink(player));
     }
 
     private void performUnlink(Player player) {
-        try (Connection conn = databaseModule.getConnection();
-                PreparedStatement stmt = conn
-                        .prepareStatement("DELETE FROM linked_accounts WHERE minecraft_uuid = ?")) {
-            stmt.setString(1, player.getUniqueId().toString());
-            boolean unlinked = stmt.executeUpdate() > 0;
-            if (unlinked) {
-                Bukkit.getScheduler().runTask(plugin, () -> updateProfileOnUnlink(player));
+        try {
+            if (new LinkedBalance(databaseModule::getConnection).unlink(player.getUniqueId())) {
+                refreshProfiles();
                 player.sendMessage("§aCuenta desvinculada.");
             } else {
                 player.sendMessage("§cNo tienes una cuenta vinculada.");
