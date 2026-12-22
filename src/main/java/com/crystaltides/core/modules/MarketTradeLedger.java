@@ -16,12 +16,15 @@ import java.util.UUID;
  */
 final class MarketTradeLedger {
 
-    enum Reservation { ACCEPTED, NOT_LINKED, INSUFFICIENT_FUNDS, PENDING }
+    enum Reservation { ACCEPTED, NOT_LINKED, INSUFFICIENT_FUNDS, BALANCE_LIMIT, PENDING }
 
     enum Settlement { CONFIRMED, REVERSED }
 
     /** {@code delta} is what the trade changes the balance by: negative for a purchase. */
     record Trade(UUID id, UUID account, String item, int units, long delta) {}
+
+    /** The website reads balances as JavaScript numbers, which are exact up to here. */
+    static final long MAX_BALANCE = 9_007_199_254_740_991L;
 
     private static final int NO_SUCH_TABLE = 1146;
 
@@ -33,6 +36,19 @@ final class MarketTradeLedger {
 
     Reservation reserve(Trade trade) throws SQLException {
         return balances.transaction(conn -> reserve(conn, trade));
+    }
+
+    /** The web balance of the account, or 0 if it has none. */
+    long balance(UUID account) throws SQLException {
+        return balances.transaction(conn -> {
+            try (PreparedStatement query = conn.prepareStatement(
+                    "SELECT COALESCE(gacha_balance, 0) FROM linked_accounts WHERE minecraft_uuid = ?")) {
+                query.setString(1, account.toString());
+                try (ResultSet row = query.executeQuery()) {
+                    return row.next() ? row.getLong(1) : 0L;
+                }
+            }
+        });
     }
 
     /** The trade that the account has to settle before the next one, or null. */
@@ -68,6 +84,7 @@ final class MarketTradeLedger {
         if (findPending(conn, trade.account()) != null) return Reservation.PENDING;
         boolean purchase = trade.delta() < 0;
         if (purchase && balance + trade.delta() < 0) return Reservation.INSUFFICIENT_FUNDS;
+        if (!purchase && balance > MAX_BALANCE - trade.delta()) return Reservation.BALANCE_LIMIT;
         LinkedBalance.update(conn, "INSERT INTO market_trades (trade_id, minecraft_uuid, web_user_id, discord_id, "
                 + "item_id, side, units, kc_delta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6))",
                 trade.id().toString(), account, webUserId, discordId, trade.item(), purchase ? "buy" : "sell",

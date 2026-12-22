@@ -15,10 +15,8 @@
 
 ### 🟡 Puente de Base de Datos Banco (Sincronización Gacha)
 
-- [x] **Integración SQLite**: Añadir dependencia `org.xerial:sqlite-jdbc` al `pom.xml`.
-- [x] **Lector de Banco**: Crear un servicio para leer `plugins/banco/accounts.db`.
-  - **Objetivo**: Sincronizar balances de jugadores y propiedad de Killucoins con el Gacha Web.
-  - **Lógica**: Usar JDBC para consultar el archivo SQLite local directamente.
+- [x] **Depósitos y retiradas**: `/depositar` y `/retirar` pasan monedas de Banco entre el inventario y el saldo web, y `/saldo` muestra ambos.
+  - Sustituye al lector de `plugins/banco/accounts.db`, que consultaba columnas que no existen.
 - [x] **Escáner de Inventario**: Implementar utilidad para detectar ítems por `CustomModelData` (ej. Ultra_gema).
   - **Objetivo**: Desbloquear niveles del Gacha basado en posesión física de ítems.
 

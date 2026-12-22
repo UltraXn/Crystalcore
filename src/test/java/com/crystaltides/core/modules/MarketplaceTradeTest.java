@@ -35,6 +35,7 @@ class MarketplaceTradeTest {
     private static final int COINS = MarketServer.COINS;
     private static final int WHEAT = MarketServer.WHEAT;
     private static final int WHEAT_PRICE = 2;
+    private static final int CASH = MarketServer.CASH;
 
     @TempDir
     private Path world;
@@ -45,8 +46,24 @@ class MarketplaceTradeTest {
         void happen(MarketServer server) throws SQLException;
     }
 
-    /** One way of interrupting a trade. {@code commit} is the one that fails, or 0. */
-    private record Interruption(boolean buy, String event, int commit, Fault fault) {}
+    /** What the player does, and what is recorded if it is confirmed. */
+    private enum Operation {
+        BUY("buy 10 trigo -20 confirmed", server -> server.trade(true, 10)),
+        SELL("sell 10 trigo 20 confirmed", server -> server.trade(false, 10)),
+        DEPOSIT("sell 1 monedas 45 confirmed", server -> server.market.transfer(server.player, 45, true)),
+        WITHDRAW("buy 1 monedas -345 confirmed", server -> server.market.transfer(server.player, 345, false));
+
+        private final String receipt;
+        private final Event start;
+
+        Operation(String receipt, Event start) {
+            this.receipt = receipt;
+            this.start = start;
+        }
+    }
+
+    /** One way of interrupting an operation. {@code commit} is the one that fails, or 0. */
+    private record Interruption(Operation operation, String event, int commit, Fault fault) {}
 
     @BeforeEach
     void setUp() throws Exception {
@@ -374,9 +391,9 @@ class MarketplaceTradeTest {
     }
 
     /**
-     * Interrupts a purchase and a sale before and after each of their steps with everything that can happen
-     * there, alone and with each commit failing. Whatever happens, once the player is back nothing is pending
-     * and their coins plus their wheat are worth the same as before.
+     * Interrupts every operation before and after each of its steps with everything that can happen there, alone
+     * and with each commit failing. Whatever happens, once the player is back nothing is pending and their web
+     * balance, their wheat and their coins are worth the same as before.
      */
     @Test
     @DisplayName("Ningún corte en ningún paso pierde ni duplica monedas u objetos")
@@ -384,12 +401,12 @@ class MarketplaceTradeTest {
         List<String> failures = Collections.synchronizedList(new ArrayList<>());
         List<Future<Integer>> runs = new ArrayList<>();
         try (var executor = Executors.newFixedThreadPool(12)) {
-            for (boolean buy : new boolean[] {true, false}) {
+            for (Operation operation : Operation.values()) {
                 for (String event : EVENTS.keySet()) {
-                    runs.add(executor.submit(() -> playEveryStep(new Interruption(buy, event, 0, null), failures)));
+                    runs.add(executor.submit(() -> playEveryStep(new Interruption(operation, event, 0, null), failures)));
                     for (int commit : new int[] {1, 2}) {
                         for (Fault fault : Fault.values()) {
-                            var interruption = new Interruption(buy, event, commit, fault);
+                            var interruption = new Interruption(operation, event, commit, fault);
                             runs.add(executor.submit(() -> playEveryStep(interruption, failures)));
                         }
                     }
@@ -399,7 +416,7 @@ class MarketplaceTradeTest {
         int played = 0;
         for (Future<Integer> run : runs) played += run.get();
         assertEquals(List.of(), failures, failures.size() + " fallos de " + played);
-        assertTrue(played > 800, "casos: " + played);
+        assertTrue(played > 2000, "casos: " + played);
     }
 
     private static final Map<String, Event> EVENTS = new LinkedHashMap<>();
@@ -424,7 +441,11 @@ class MarketplaceTradeTest {
             server.respawn();
             server.quit();
         });
-        EVENTS.put("se pausa la Bolsa", server -> server.config.set("marketplace.trades-enabled", false));
+        EVENTS.put("se pausa", server -> {
+            server.config.set("marketplace.trades-enabled", false);
+            server.config.set("coins.transfers-enabled", false);
+        });
+        EVENTS.put("Banco no atiende su cola", server -> server.bancoRuns = false);
         EVENTS.put("se desvincula", MarketServer::unlink);
         EVENTS.put("se desvincula y la web lo mueve al perfil", server -> {
             server.unlink();
@@ -439,7 +460,7 @@ class MarketplaceTradeTest {
         for (int step = 0; ; step++) {
             try (MarketServer played = new MarketServer(world)) {
                 if (!play(played, interruption, step)) return step;
-                String problem = problem(played, interruption.buy(), step);
+                String problem = problem(played, interruption.operation(), step);
                 if (problem != null) failures.add(interruption + " tras el paso " + step + ": " + problem);
             }
         }
@@ -450,7 +471,7 @@ class MarketplaceTradeTest {
         if (interruption.commit() > 0) {
             server.breakCommit(interruption.commit(), interruption.fault(), "nada".equals(interruption.event()));
         }
-        server.trade(interruption.buy(), 10);
+        interruption.operation().start.happen(server);
         for (int done = 0; done < step; done++) {
             if (!server.step()) return false;
         }
@@ -467,16 +488,18 @@ class MarketplaceTradeTest {
         return true;
     }
 
-    private static String problem(MarketServer server, boolean buy, int step) throws SQLException {
-        int wheat = server.held() + server.dropped;
-        long coins = MarketDatabase.coins(server.alice);
+    private static String problem(MarketServer server, Operation operation, int step) throws SQLException {
+        int wheat = server.wheat();
+        long cash = server.cash();
+        long balance = MarketDatabase.coins(server.alice);
         // Whoever owns the account when the trade is reserved pays or is paid: Bob, only before the first step.
         long bobs = MarketDatabase.coins(server.bob) - 70;
         String trades = MarketDatabase.trades(server.account);
-        boolean moved = trades.equals(buy ? "buy 10 trigo -20 confirmed" : "sell 10 trigo 20 confirmed");
-        boolean worthTheSame = coins + bobs + wheat * WHEAT_PRICE == COINS + WHEAT * WHEAT_PRICE;
-        if (worthTheSame && !trades.contains("pending") && moved == (wheat != WHEAT) && (bobs == 0 || step == 0)) return null;
-        return coins + " KC, " + bobs + " KC de Bob, " + wheat + " de trigo, " + trades;
+        boolean moved = wheat != WHEAT || cash != CASH;
+        boolean worthTheSame = balance + bobs + wheat * WHEAT_PRICE + cash == COINS + WHEAT * WHEAT_PRICE + CASH;
+        if (worthTheSame && !trades.contains("pending") && moved == trades.equals(operation.receipt)
+                && (bobs == 0 || step == 0)) return null;
+        return balance + " KC, " + bobs + " KC de Bob, " + wheat + " de trigo, " + cash + " en monedas, " + trades;
     }
 
     // --- Helpers ---
@@ -492,6 +515,6 @@ class MarketplaceTradeTest {
     }
 
     private void assertHeld(int wheat) {
-        assertEquals(wheat, server.held());
+        assertEquals(wheat, server.wheat());
     }
 }

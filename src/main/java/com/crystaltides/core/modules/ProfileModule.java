@@ -193,12 +193,6 @@ public class ProfileModule extends CrystalModule {
             plugin.getLogger().warning("Failed to load profile for " + name + ": " + e.getMessage());
         }
 
-        BancoModule bancoModule = plugin.getModuleManager().getModule(BancoModule.class);
-        // linked_accounts owns the balance of a linked account, not Banco.
-        if (!profile.isLinked() && bancoModule != null && bancoModule.isEnabled()) {
-            bancoModule.syncProfile(profile);
-        }
-
         return profile;
     }
 

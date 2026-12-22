@@ -1,6 +1,7 @@
 package com.crystaltides.core.commands;
 
 import com.crystaltides.core.CrystalCore;
+import com.crystaltides.core.modules.MarketplaceModule;
 import com.crystaltides.core.modules.ProfileModule;
 import com.crystaltides.core.profile.CrystalProfile;
 import org.bukkit.command.Command;
@@ -31,6 +32,11 @@ public class MoneyCommand implements CommandExecutor {
         }
 
         Player player = (Player) sender;
+        MarketplaceModule market = plugin.getModuleManager().getModule(MarketplaceModule.class);
+        if (market != null && market.isEnabled() && market.coinsEnabled()) {
+            market.showBalance(player);
+            return true;
+        }
         ProfileModule profileModule = plugin.getModuleManager().getModule(ProfileModule.class);
 
         if (profileModule != null) {

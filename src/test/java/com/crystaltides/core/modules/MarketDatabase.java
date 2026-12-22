@@ -3,6 +3,9 @@ package com.crystaltides.core.modules;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -38,29 +41,31 @@ final class MarketDatabase {
                 + "minecraft_name VARCHAR(16), discord_id VARCHAR(20) UNIQUE, discord_tag VARCHAR(100), "
                 + "web_user_id VARCHAR(100) UNIQUE, gacha_balance BIGINT DEFAULT 0, unlocked_tiers TEXT)");
         execute(LinkedBalance.CREATE_HANDOFFS);
-        // As in database/minecraft/migrations/20261215_market_trades.sql of the monorepo.
-        execute("""
-                CREATE TABLE IF NOT EXISTS market_trades (
-                    trade_id CHAR(36) PRIMARY KEY,
-                    minecraft_uuid VARCHAR(36) NOT NULL,
-                    web_user_id VARCHAR(100),
-                    discord_id VARCHAR(20),
-                    item_id VARCHAR(16) NOT NULL CHECK (item_id IN ('trigo', 'hierro')),
-                    side VARCHAR(4) NOT NULL CHECK (side IN ('buy', 'sell')),
-                    units INT NOT NULL CHECK (units BETWEEN 1 AND 2304),
-                    kc_delta BIGINT NOT NULL,
-                    status VARCHAR(10) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'reversed')),
-                    created_at DATETIME(6) NOT NULL,
-                    settled_at DATETIME(6),
-                    CONSTRAINT market_trades_delta_matches_side CHECK (
-                        (side = 'buy' AND kc_delta < 0) OR (side = 'sell' AND kc_delta > 0)
-                    ),
-                    INDEX market_trades_pending (minecraft_uuid, status),
-                    INDEX market_trades_report (status, settled_at)
-                ) ENGINE=InnoDB
-                """);
+        if ("none".equals(text("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
+                "market_trades"))) {
+            try (Connection conn = connect()) {
+                migrate(conn, "20261215_market_trades.sql");
+                migrate(conn, "20261222_market_trades_coins.sql");
+            }
+        }
         // Stands for the profiles that the website keeps in Supabase.
         execute("CREATE TABLE IF NOT EXISTS website_profiles (web_user_id VARCHAR(100) PRIMARY KEY, coins BIGINT NOT NULL)");
+    }
+
+    /** Applies a migration of the website, copied in src/test/resources/market. */
+    static void migrate(Connection conn, String file) throws SQLException {
+        String sql;
+        try (var in = MarketDatabase.class.getResourceAsStream("/market/" + file)) {
+            sql = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+        for (String statement : sql.split(";\\s*\\R")) {
+            if (statement.isBlank()) continue;
+            try (var step = conn.createStatement()) {
+                step.execute(statement);
+            }
+        }
     }
 
     static void account(UUID minecraft, String webUser, String discord, long coins) throws SQLException {

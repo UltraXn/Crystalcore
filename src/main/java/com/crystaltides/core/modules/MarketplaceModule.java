@@ -20,10 +20,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.text.NumberFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.zip.GZIPInputStream;
 
@@ -35,6 +40,8 @@ import java.util.zip.GZIPInputStream;
  * jugador una marca con su id. El servidor guarda ambas cosas en el mismo archivo y lo reemplaza entero: si el
  * archivo tiene la marca, el cambio se hizo y la operación se confirma; si no, se revierte. Esa regla sirve
  * igual en el momento, tras un corte o al volver a entrar.
+ *
+ * <p>Depositar y retirar las monedas de Banco es la misma operación, con monedas en lugar de recursos.
  */
 public class MarketplaceModule extends CrystalModule {
 
@@ -47,9 +54,12 @@ public class MarketplaceModule extends CrystalModule {
 
     /** Una scoreboard tag y no el PersistentDataContainer: Youer no guarda el de las entidades. */
     private static final String MARK = "crystalcore.trade.";
-    private static final int MAX_UNITS = 2304; // Un inventario lleno, y el límite de market_trades.
+    /** El recurso de los depósitos y retiradas. Su importe está en kc_delta y siempre cuentan como una unidad. */
+    private static final String COINS = "monedas";
+    static final int MAX_UNITS = 2304; // Un inventario lleno, y el límite de market_trades.
     private static final int ATTEMPTS = 5;
     private static final long RETRY_TICKS = 100;
+    private static final long BANCO_TICKS = 600;
 
     // Comprar y vender cuestan lo mismo: con precios que variaban, hacerlo en bloque regalaba KC.
     private static final List<MarketItem> CATALOG = List.of(
@@ -81,25 +91,94 @@ public class MarketplaceModule extends CrystalModule {
         return plugin.getConfig().getBoolean("marketplace.trades-enabled", false);
     }
 
-    public void trade(Player player, MarketItem item, int units, boolean buy) {
-        UUID account = player.getUniqueId();
-        String rejection = rejection(player, item, units, buy);
-        if (rejection == null && !busy.add(account)) rejection = "busy";
-        if (rejection != null) {
-            player.sendMessage(Component.text(plugin.marketText(player, rejection), NamedTextColor.RED));
-            return;
-        }
-        long total = (long) item.price() * units;
-        Trade trade = new Trade(UUID.randomUUID(), account, item.id(), units, buy ? -total : total);
-        scheduler().runTaskAsynchronously(plugin, () -> reserve(player, trade));
+    /** Depositar y retirar monedas tienen su propia opción, aparte de la Bolsa. */
+    public boolean coinsEnabled() {
+        return plugin.getConfig().getBoolean("coins.transfers-enabled", false)
+                && plugin.getServer().getPluginManager().isPluginEnabled("banco");
     }
 
-    private String rejection(Player player, MarketItem item, int units, boolean buy) {
+    public void trade(Player player, MarketItem item, int units, boolean buy) {
+        long total = (long) item.price() * units;
+        Trade trade = new Trade(UUID.randomUUID(), player.getUniqueId(), item.id(), units, buy ? -total : total);
+        begin(player, trade, rejection(player, trade));
+    }
+
+    /** Pasa monedas del inventario al saldo web, o del saldo web al inventario. */
+    public void transfer(Player player, long amount, boolean deposit) {
+        Trade trade = new Trade(UUID.randomUUID(), player.getUniqueId(), COINS, 1, deposit ? amount : -amount);
+        begin(player, trade, coinsRejection(player, amount, trade));
+    }
+
+    public void transferAll(Player player, boolean deposit) {
+        if (deposit) transferTotal(player, coinsOf(player), true);
+        else withBalance(player, balance -> transferTotal(player, balance, false));
+    }
+
+    private void transferTotal(Player player, long total, boolean deposit) {
+        if (total > 0) transfer(player, total, deposit);
+        else reject(player, deposit ? "coins-missing" : "insufficient-funds");
+    }
+
+    /** Muestra por separado el saldo web y, si se pueden depositar, las monedas del inventario. */
+    public void showBalance(Player player) {
+        withBalance(player, balance -> {
+            player.sendMessage(Component.text(amountText(player, "balance-web", balance), NamedTextColor.AQUA));
+            if (coinsEnabled()) {
+                player.sendMessage(Component.text(amountText(player, "balance-coins", coinsOf(player)), NamedTextColor.GOLD));
+            }
+        });
+    }
+
+    private void withBalance(Player player, LongConsumer action) {
+        UUID account = player.getUniqueId();
+        scheduler().runTaskAsynchronously(plugin, () -> {
+            try {
+                long balance = ledger.balance(account);
+                scheduler().runTask(plugin, () -> action.accept(balance));
+            } catch (SQLException error) {
+                plugin.getLogger().log(Level.WARNING, "No se pudo leer el saldo web de " + account, error);
+                tell(account, "unavailable", null);
+            }
+        });
+    }
+
+    private static long coinsOf(Player player) {
+        return BancoCoins.value(player.getInventory().getStorageContents());
+    }
+
+    private void begin(Player player, Trade trade, String rejection) {
+        String problem = rejection == null && !busy.add(trade.account()) ? "busy" : rejection;
+        if (problem != null) reject(player, problem);
+        else scheduler().runTaskAsynchronously(plugin, () -> reserve(player, trade));
+    }
+
+    private void reject(Player player, String message) {
+        player.sendMessage(Component.text(plugin.marketText(player, message), NamedTextColor.RED));
+    }
+
+    private String rejection(Player player, Trade trade) {
         if (!tradesEnabled()) return "paused";
-        if (units < 1 || units > MAX_UNITS) return "invalid-amount";
-        if (inventoryAfter(player, item, units, buy) == null) return "inventory";
-        // Sin el archivo de los jugadores donde se espera, ninguna operación podría confirmarse.
-        return Files.isDirectory(dataFile(player.getUniqueId()).getParent()) ? null : "unavailable";
+        if (trade.units() < 1 || trade.units() > MAX_UNITS) return "invalid-amount";
+        if (inventoryAfter(player, trade) == null) return "inventory";
+        return canBeSaved(trade.account()) ? null : "unavailable";
+    }
+
+    private String coinsRejection(Player player, long amount, Trade trade) {
+        if (!coinsEnabled()) return "coins-paused";
+        if (!BancoCoins.isSafe()) {
+            plugin.getLogger().warning("Depositar y retirar monedas necesita taskExecutionOrder: SYNC en plugins/banco/settings.yml");
+            return "unavailable";
+        }
+        if (!BancoCoins.areAllowedIn(player.getWorld().getName())) return "coins-world";
+        if (amount < 1) return "coins-amount";
+        if (trade.delta() > coinsOf(player)) return "coins-missing";
+        if (inventoryAfter(player, trade) == null) return "coins-space";
+        return canBeSaved(trade.account()) ? null : "unavailable";
+    }
+
+    /** Sin el archivo de los jugadores donde se espera, ninguna operación podría confirmarse. */
+    private boolean canBeSaved(UUID account) {
+        return Files.isDirectory(dataFile(account).getParent());
     }
 
     /** Resuelve lo que quedó pendiente, también con la Bolsa en pausa. */
@@ -130,8 +209,8 @@ public class MarketplaceModule extends CrystalModule {
         }
         switch (reservation) {
             case ACCEPTED -> scheduler().runTask(plugin, () -> {
-                deliver(player, trade);
-                resolve(trade, 1);
+                if (isCoins(trade)) deliverAfterBanco(player, trade);
+                else deliver(player, trade);
             });
             case PENDING -> {
                 tell(trade.account(), "pending", null);
@@ -139,14 +218,38 @@ public class MarketplaceModule extends CrystalModule {
             }
             case NOT_LINKED -> finish(trade.account(), "not-linked", null);
             case INSUFFICIENT_FUNDS -> finish(trade.account(), "insufficient-funds", null);
+            case BALANCE_LIMIT -> finish(trade.account(), "balance-limit", null);
         }
     }
 
-    /** Cambia el inventario y pone la marca, o no hace nada y la operación se revertirá. */
+    /** Entrega cuando Banco haya hecho lo que tenía en cola. Si no llega el turno, se revierte sin entregar. */
+    private void deliverAfterBanco(Player player, Trade trade) {
+        AtomicBoolean decided = new AtomicBoolean();
+        scheduler().runTaskLater(plugin, () -> {
+            if (decided.compareAndSet(false, true)) resolve(trade, 1);
+        }, BANCO_TICKS);
+        BancoCoins.queue(player, () -> {
+            // Banco vacía su cola al apagarse, cuando este plugin puede haber terminado ya.
+            boolean ready = plugin.isEnabled() && plugin.getServer().isPrimaryThread();
+            if (ready && decided.compareAndSet(false, true)) deliver(player, trade);
+        });
+    }
+
     private void deliver(Player player, Trade trade) {
+        if (canReceive(player, trade)) changeInventory(player, trade);
+        resolve(trade, 1);
+    }
+
+    private boolean canReceive(Player player, Trade trade) {
+        boolean enabled = isCoins(trade)
+                ? coinsEnabled() && BancoCoins.areAllowedIn(player.getWorld().getName()) : tradesEnabled();
         // Quien salió y volvió a entrar tiene otro Player, y el antiguo ya no es de nadie aunque diga estar conectado.
-        if (!tradesEnabled() || plugin.getServer().getPlayer(trade.account()) != player || player.isDead()) return;
-        ItemStack[] contents = inventoryAfter(player, getItem(trade.item()), trade.units(), trade.delta() < 0);
+        return enabled && plugin.getServer().getPlayer(trade.account()) == player && !player.isDead();
+    }
+
+    /** Cambia el inventario y pone la marca, o no hace nada y la operación se revertirá. */
+    private void changeInventory(Player player, Trade trade) {
+        ItemStack[] contents = inventoryAfter(player, trade);
         if (contents == null) return;
         for (String tag : Set.copyOf(player.getScoreboardTags())) {
             if (tag.startsWith(MARK)) player.removeScoreboardTag(tag);
@@ -202,7 +305,7 @@ public class MarketplaceModule extends CrystalModule {
         }
         ProfileModule profiles = plugin.getModuleManager().getModule(ProfileModule.class);
         if (profiles != null && profiles.isEnabled()) profiles.refreshLinks();
-        if (settled == Settlement.CONFIRMED) finish(trade.account(), trade.delta() < 0 ? "bought" : "sold", trade);
+        if (settled == Settlement.CONFIRMED) finish(trade.account(), receiptText(trade), trade);
         else finish(trade.account(), "not-done", null);
     }
 
@@ -227,19 +330,34 @@ public class MarketplaceModule extends CrystalModule {
         if (message != null) tell(account, message, receipt);
     }
 
+    private static boolean isCoins(Trade trade) {
+        return COINS.equals(trade.item());
+    }
+
+    private static String receiptText(Trade trade) {
+        if (isCoins(trade)) return trade.delta() > 0 ? "deposited" : "withdrawn";
+        return trade.delta() < 0 ? "bought" : "sold";
+    }
+
     /** {@code receipt} es la operación que se detalla en el mensaje, o null. */
     private void tell(UUID account, String message, Trade receipt) {
         scheduler().runTask(plugin, () -> {
             Player player = plugin.getServer().getPlayer(account);
             if (player == null) return;
-            String text = plugin.marketText(player, message);
-            if (receipt != null) {
-                text = text.replace("{units}", String.valueOf(receipt.units()))
-                        .replace("{item}", plugin.marketText(player, getItem(receipt.item()).nameKey()))
-                        .replace("{kc}", String.valueOf(Math.abs(receipt.delta())));
+            if (receipt == null) {
+                reject(player, message);
+                return;
             }
-            player.sendMessage(Component.text(text, receipt == null ? NamedTextColor.RED : NamedTextColor.GREEN));
+            MarketItem item = getItem(receipt.item());
+            String text = amountText(player, message, Math.abs(receipt.delta()))
+                    .replace("{units}", String.valueOf(receipt.units()))
+                    .replace("{item}", item == null ? "" : plugin.marketText(player, item.nameKey()));
+            player.sendMessage(Component.text(text, NamedTextColor.GREEN));
         });
+    }
+
+    private String amountText(Player player, String message, long amount) {
+        return plugin.marketText(player, message).replace("{kc}", NumberFormat.getInstance(Locale.US).format(amount));
     }
 
     private BukkitScheduler scheduler() {
@@ -247,17 +365,26 @@ public class MarketplaceModule extends CrystalModule {
     }
 
     /** El inventario tras la operación, o null si faltan objetos o espacio. */
-    private static ItemStack[] inventoryAfter(Player player, MarketItem item, int units, boolean buy) {
-        ItemStack product = new ItemStack(item.material());
+    private ItemStack[] inventoryAfter(Player player, Trade trade) {
         ItemStack[] contents = player.getInventory().getStorageContents();
-        int left = units;
-        for (int i = 0; i < contents.length && left > 0; i++) {
-            int before = contents[i] == null ? 0 : contents[i].getAmount();
-            if (before > 0 && !contents[i].isSimilar(product)) continue;
-            int after = buy ? Math.max(before, Math.min(product.getMaxStackSize(), before + left)) : Math.max(0, before - left);
-            contents[i] = after == 0 ? null : product.asQuantity(after);
+        if (isCoins(trade)) {
+            return trade.delta() > 0 ? BancoCoins.take(contents, trade.delta()) : BancoCoins.give(contents, -trade.delta());
+        }
+        ItemStack product = new ItemStack(getItem(trade.item()).material());
+        return exchange(contents, product::isSimilar, product, trade.units(), trade.delta() < 0);
+    }
+
+    /** Una copia con esas unidades de más o de menos, o null si faltan objetos o espacio. */
+    static ItemStack[] exchange(ItemStack[] contents, Predicate<ItemStack> matches, ItemStack product, long units, boolean add) {
+        ItemStack[] result = contents.clone();
+        long left = units;
+        for (int i = 0; i < result.length && left > 0; i++) {
+            int before = result[i] == null ? 0 : result[i].getAmount();
+            if (before > 0 && !matches.test(result[i])) continue;
+            long after = add ? Math.max(before, Math.min(product.getMaxStackSize(), before + left)) : Math.max(0, before - left);
+            result[i] = after == 0 ? null : product.asQuantity((int) after);
             left -= Math.abs(after - before);
         }
-        return left == 0 ? contents : null;
+        return left == 0 ? result : null;
     }
 }

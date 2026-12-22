@@ -140,20 +140,23 @@ class BolsaCommandTest {
     }
 
     @Test
-    @DisplayName("Viene en pausa, y sus textos están completos en español y en inglés")
+    @DisplayName("Todo viene en pausa, y los textos están completos en español y en inglés")
     void testBundledConfig() throws Exception {
         YamlConfiguration config = YamlConfiguration.loadConfiguration(
                 Files.newBufferedReader(Path.of("src/main/resources/config.yml")));
         assertFalse(config.getBoolean("marketplace.trades-enabled", true));
+        assertFalse(config.getBoolean("coins.transfers-enabled", true));
         Set<String> spanish = config.getConfigurationSection("messages.marketplace.es").getKeys(false);
         assertEquals(spanish, config.getConfigurationSection("messages.marketplace.en").getKeys(false));
-        assertTrue(spanish.containsAll(List.of("wheat", "iron", "bought", "sold")));
-        for (String file : new String[]{"commands/BolsaCommand", "modules/MarketplaceModule"}) {
-            String code = Files.readString(Path.of("src/main/java/com/crystaltides/core/" + file + ".java"));
-            var used = Pattern.compile("(?:marketText|reply|tell|finish|onDatabase)\\([^\"]*\"([a-z-]+)\"|return \"([a-z-]+)\"")
-                    .matcher(code).results().map(match -> match.group(1) != null ? match.group(1) : match.group(2)).toList();
-            assertFalse(used.isEmpty());
-            assertTrue(spanish.containsAll(used), file + ": " + used);
+
+        StringBuilder code = new StringBuilder();
+        for (String file : new String[]{"commands/BolsaCommand", "commands/CoinsCommand", "modules/MarketplaceModule"}) {
+            code.append(Files.readString(Path.of("src/main/java/com/crystaltides/core/" + file + ".java")));
         }
+        for (String key : spanish) assertTrue(code.indexOf('"' + key + '"') >= 0, key + " no se usa");
+        var used = Pattern.compile("(?:marketText|reply|tell|finish|onDatabase|amountText)\\([^\"]*\"([a-z-]+)\"|(?:return|[?:]) \"([a-z-]+)\"")
+                .matcher(code).results().map(match -> match.group(1) != null ? match.group(1) : match.group(2)).toList();
+        assertTrue(used.size() > 30);
+        for (String key : used) assertTrue(spanish.contains(key), key + " no tiene texto");
     }
 }
