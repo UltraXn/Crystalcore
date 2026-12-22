@@ -46,7 +46,7 @@ commands:
   bolsa:
     description: Accede a la Bolsa de Valores de Recursos Dinámica de CrystalTides.
     aliases: [market, mercado, bolsadevalores]
-    usage: /bolsa [ver|sell|buy] [recurso] [cantidad]
+    usage: /bolsa
   speedrun:
     description: Consulta o inicia un intento de Speedrun en mazmorras y dimensiones rotativas.
     aliases: [dungeon, mazmorra]
