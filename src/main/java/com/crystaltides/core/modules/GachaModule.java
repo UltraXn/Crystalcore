@@ -12,9 +12,6 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.ItemStack;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.logging.Level;
@@ -95,40 +92,12 @@ public class GachaModule extends CrystalModule {
         }
     }
 
-    private Set<String> fetchCurrentTiers(Connection conn, UUID uuid) throws SQLException {
-        Set<String> currentTiers = new HashSet<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT unlocked_tiers FROM linked_accounts WHERE minecraft_uuid = ?")) {
-            ps.setString(1, uuid.toString());
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    String currentJson = rs.getString("unlocked_tiers");
-                    if (currentJson != null && !currentJson.isEmpty()) {
-                        String[] parts = currentJson.replace("[", "").replace("]", "").replace("\"", "").split(",");
-                        for (String s : parts) {
-                            if (!s.trim().isEmpty()) {
-                                currentTiers.add(s.trim());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return currentTiers;
-    }
-
     private void updateDatabase(UUID uuid, Set<String> newTiers) {
-        try (Connection conn = databaseModule.getConnection()) {
-            Set<String> currentTiers = fetchCurrentTiers(conn, uuid);
-            boolean changed = currentTiers.addAll(newTiers);
-
-            if (changed) {
-                String updatedString = String.join(",", currentTiers);
-                try (PreparedStatement ps = conn.prepareStatement("UPDATE linked_accounts SET unlocked_tiers = ? WHERE minecraft_uuid = ?")) {
-                    ps.setString(1, updatedString);
-                    ps.setString(2, uuid.toString());
-                    ps.executeUpdate();
-                    plugin.getLogger().log(Level.INFO, "Updated tiers for {0}: {1}", new Object[]{uuid, updatedString});
-                }
+        if (databaseModule == null) return;
+        try {
+            String updatedJson = new LinkedBalance(databaseModule::getConnection).addUnlockedTiers(uuid, newTiers);
+            if (updatedJson != null) {
+                plugin.getLogger().log(Level.INFO, "Updated tiers for {0}: {1}", new Object[]{uuid, updatedJson});
             }
         } catch (SQLException e) {
             plugin.getLogger().warning("Error syncing Gacha tiers: " + e.getMessage());
