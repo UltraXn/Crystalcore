@@ -1,6 +1,7 @@
 package com.crystaltides.core.api;
 
 import com.crystaltides.core.CrystalCore;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import java.util.logging.Level;
 
@@ -26,8 +27,7 @@ public abstract class CrystalModule implements Module, Listener {
     @Override
     public void onDisable() {
         this.enabled = false;
-        // Unregistering events is usually handled by Bukkit on plugin disable,
-        // but for individual module toggling we might need explicit handling later.
+        HandlerList.unregisterAll(this);
         plugin.getLogger().log(Level.INFO, () -> "[Module] " + name + " disabled.");
     }
 

@@ -130,7 +130,7 @@ public class CrystalCore extends JavaPlugin {
     private static final String CMD_SPEEDRUN = "speedrun";
     private static final String KEY_LANG = "language";
 
-    private String getPlayerLanguage(CommandSender sender) {
+    public String getPlayerLanguage(CommandSender sender) {
         if (sender instanceof Player player) {
             ProfileModule profileModule = moduleManager.getModule(ProfileModule.class);
             if (profileModule != null) {
@@ -146,7 +146,8 @@ public class CrystalCore extends JavaPlugin {
     public String marketText(CommandSender sender, String key) {
         String locale = "en".equalsIgnoreCase(getPlayerLanguage(sender)) ? "en" : "es";
         // Without a fallback argument, servers with an older config.yml get the text of the bundled one.
-        return getConfig().getString("messages.marketplace." + locale + "." + key);
+        String text = getConfig().getString("messages.marketplace." + locale + "." + key);
+        return text != null ? text : "";
     }
 
     @Override
@@ -218,10 +219,35 @@ public class CrystalCore extends JavaPlugin {
         if (args.length > 0 && "scan".equalsIgnoreCase(args[0])) {
             return executeScanCommand(sender, msgPrefix, lang);
         }
+        if (args.length > 0 && "sync".equalsIgnoreCase(args[0])) {
+            return executeSyncCommand(sender, args, msgPrefix, lang);
+        }
 
         sender.sendMessage(msgPrefix + "Help:");
         sender.sendMessage(msgPrefix + "§e/crystalcore reload");
         sender.sendMessage(msgPrefix + "§e/crystalcore scan");
+        sender.sendMessage(msgPrefix + "§e/crystalcore sync <player>");
+        return true;
+    }
+
+    private boolean executeSyncCommand(CommandSender sender, String[] args, String msgPrefix, String lang) {
+        if (args.length < 2 || args[1].isBlank()) {
+            sender.sendMessage(msgPrefix + ("en".equals(lang)
+                    ? "§cUsage: /crystalcore sync <player>"
+                    : "§cUso: /crystalcore sync <jugador>"));
+            return false;
+        }
+        ProfileModule profileModule = moduleManager.getModule(ProfileModule.class);
+        if (profileModule == null || !profileModule.isEnabled()) {
+            sender.sendMessage(msgPrefix + ("en".equals(lang)
+                    ? "§cProfiles module is disabled."
+                    : "§cEl módulo Profiles está desactivado."));
+            return false;
+        }
+        getServer().getScheduler().runTaskAsynchronously(this, profileModule::refreshLinks);
+        sender.sendMessage(msgPrefix + ("en".equals(lang)
+                ? "§aSyncing profile links for " + args[1] + "."
+                : "§aSincronizando vínculos de perfil para " + args[1] + "."));
         return true;
     }
 
