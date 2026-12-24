@@ -40,5 +40,17 @@ class WebCommandPolicyTest {
         assertTrue(policy.authorize(command).isEmpty());
         assertTrue(policy.authorize(signature + ":say something else").isEmpty());
         assertTrue(new WebCommandPolicy(Set.of("say"), "too short").authorize(command).isEmpty());
+
+        // C1 controls and exact 447/448 signed queue boundary (64 hex + ':' + 447 = 512)
+        assertTrue(policy.authorize("say hi\u0085x").isEmpty());
+        assertTrue(policy.authorize("say hi\u007fx").isEmpty());
+
+        String exact447 = "say " + "a".repeat(443);
+        String sig447 = HexFormat.of().formatHex(mac.doFinal(exact447.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(exact447, policy.authorize(sig447 + ":" + exact447).orElseThrow());
+
+        String over448 = "say " + "a".repeat(444);
+        String sig448 = HexFormat.of().formatHex(mac.doFinal(over448.getBytes(StandardCharsets.UTF_8)));
+        assertTrue(policy.authorize(sig448 + ":" + over448).isEmpty());
     }
 }

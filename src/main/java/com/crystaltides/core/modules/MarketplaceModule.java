@@ -134,7 +134,11 @@ public class MarketplaceModule extends CrystalModule {
         scheduler().runTaskAsynchronously(plugin, () -> {
             try {
                 long balance = ledger.balance(account);
-                scheduler().runTask(plugin, () -> action.accept(balance));
+                scheduler().runTask(plugin, () -> {
+                    if (plugin.getServer().getPlayer(account) == player) {
+                        action.accept(balance);
+                    }
+                });
             } catch (SQLException error) {
                 plugin.getLogger().log(Level.WARNING, "No se pudo leer el saldo web de " + account, error);
                 tell(account, "unavailable", null);
@@ -170,7 +174,7 @@ public class MarketplaceModule extends CrystalModule {
             return "unavailable";
         }
         if (!BancoCoins.areAllowedIn(player.getWorld().getName())) return "coins-world";
-        if (amount < 1) return "coins-amount";
+        if (amount < 1 || amount > MarketTradeLedger.MAX_BALANCE) return "coins-amount";
         if (trade.delta() > coinsOf(player)) return "coins-missing";
         if (inventoryAfter(player, trade) == null) return "coins-space";
         return canBeSaved(trade.account()) ? null : "unavailable";
@@ -241,8 +245,10 @@ public class MarketplaceModule extends CrystalModule {
     }
 
     private boolean canReceive(Player player, Trade trade) {
+        if (!isEnabled()) return false;
         boolean enabled = isCoins(trade)
-                ? coinsEnabled() && BancoCoins.areAllowedIn(player.getWorld().getName()) : tradesEnabled();
+                ? coinsEnabled() && BancoCoins.isSafe() && BancoCoins.areAllowedIn(player.getWorld().getName())
+                : tradesEnabled();
         // Quien salió y volvió a entrar tiene otro Player, y el antiguo ya no es de nadie aunque diga estar conectado.
         return enabled && plugin.getServer().getPlayer(trade.account()) == player && !player.isDead();
     }

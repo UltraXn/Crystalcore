@@ -71,19 +71,31 @@ class CoinsCommandTest {
     }
 
     @Test
-    @DisplayName("/money muestra lo mismo que /saldo cuando las monedas están activas")
+    @DisplayName("/money muestra /saldo cuando las monedas están activas y cae al perfil cuando están pausadas")
     void moneyShowsBothBalances() {
+        var profiles = mock(com.crystaltides.core.modules.ProfileModule.class);
+        var profile = new com.crystaltides.core.profile.CrystalProfile(java.util.UUID.randomUUID(), "Steve");
+        profile.setKillucoins(320L);
+        when(player.getUniqueId()).thenReturn(profile.getUuid());
+        when(plugin.getModuleManager().getModule(com.crystaltides.core.modules.ProfileModule.class)).thenReturn(profiles);
+        when(profiles.getProfile(profile.getUuid())).thenReturn(profile);
+
         new MoneyCommand(plugin).onCommand(player, mock(Command.class), "money", new String[0]);
-        verify(market).showBalance(player);
+        verify(market, times(1)).showBalance(player);
+
+        clearInvocations(market);
         when(market.coinsEnabled()).thenReturn(false);
         new MoneyCommand(plugin).onCommand(player, mock(Command.class), "money", new String[0]);
-        verify(market).showBalance(player);
+        verify(market, never()).showBalance(player);
+        verify(player).sendMessage("§b[Banco] §7Tienes: §e320 Killucoins!");
     }
 
     @Test
-    @DisplayName("Sugiere todo solo donde sirve")
+    @DisplayName("Sugiere todo en español y all en inglés solo donde sirve")
     void suggestsEverything() {
         assertEquals(List.of("todo"), command.onTabComplete(player, named("depositar"), "depositar", new String[] {""}));
+        when(plugin.getPlayerLanguage(player)).thenReturn("en");
+        assertEquals(List.of("all"), command.onTabComplete(player, named("depositar"), "depositar", new String[] {""}));
         assertEquals(List.of(), command.onTabComplete(player, named("saldo"), "saldo", new String[] {""}));
     }
 

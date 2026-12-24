@@ -9,7 +9,9 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.scheduler.BukkitTask;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
@@ -24,6 +26,7 @@ import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 import java.net.URI;
@@ -42,8 +45,12 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
     private static final SecureRandom LINK_RANDOM = new SecureRandom();
     private DatabaseModule databaseModule;
     private ProfileModule profileModule;
-    private WebSocketClient wsClient;
+    private volatile WebSocketClient wsClient;
     private volatile WebCommandPolicy commandPolicy;
+    private BukkitTask cleanupTask;
+    private BukkitTask commandQueueTask;
+    private volatile BukkitTask reconnectTask;
+    private final Set<Integer> inFlightCommands = ConcurrentHashMap.newKeySet();
 
     public WebBridgeModule(CrystalCore plugin) {
         super(plugin, "WebBridge");
@@ -75,10 +82,27 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
     @Override
     public void onDisable() {
-        if (wsClient != null) {
-            wsClient.close();
-        }
+        // Flip enabled=false first so WebSocket onClose does not schedule a reconnect during reload.
         super.onDisable();
+        if (cleanupTask != null) {
+            cleanupTask.cancel();
+            cleanupTask = null;
+        }
+        if (commandQueueTask != null) {
+            commandQueueTask.cancel();
+            commandQueueTask = null;
+        }
+        BukkitTask pendingReconnect = reconnectTask;
+        if (pendingReconnect != null) {
+            pendingReconnect.cancel();
+            reconnectTask = null;
+        }
+        WebSocketClient client = wsClient;
+        wsClient = null;
+        if (client != null) {
+            client.close();
+        }
+        inFlightCommands.clear();
     }
 
     private void connectWebSocket() {
@@ -100,7 +124,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
                 @Override
                 public void onOpen(ServerHandshake handshakedata) {
                     plugin.getLogger().info("✅ Connected to Web Bridge via WebSocket!");
-                    wsClient.send("ping"); // Handshake/Auth could go here
+                    this.send("ping"); // Handshake/Auth could go here
                 }
 
                 @Override
@@ -119,11 +143,14 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
                 @Override
                 public void onClose(int code, String reason, boolean remote) {
                     plugin.getLogger().warning(() -> "❌ WebSocket closed: " + reason);
+                    if (!isEnabled() || !plugin.isEnabled()) {
+                        return;
+                    }
                     // Simple reconnect logic with delay
-                    new BukkitRunnable() {
+                    reconnectTask = new BukkitRunnable() {
                         @Override
                         public void run() {
-                            if (plugin.isEnabled()) {
+                            if (isEnabled() && plugin.isEnabled()) {
                                 connectWebSocket();
                             }
                         }
@@ -312,7 +339,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
 
     private void startCleanupTask() {
         long interval = 20L * 60 * 30; // 30 minutes
-        new BukkitRunnable() {
+        cleanupTask = new BukkitRunnable() {
             @Override
             public void run() {
                 try (Connection conn = databaseModule.getConnection();
@@ -331,7 +358,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         // Reduced polling frequency significantly since we use WebSockets (Backup
         // polling)
         // 200 ticks = 10 seconds (vs 2s before)
-        new BukkitRunnable() {
+        commandQueueTask = new BukkitRunnable() {
             @Override
             public void run() {
                 checkForCommands();
@@ -339,7 +366,7 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
         }.runTaskTimerAsynchronously(plugin, 100L, 200L);
     }
 
-    private void checkForCommands() {
+    void checkForCommands() {
         if (databaseModule == null || !isEnabled()) {
             return;
         }
@@ -351,15 +378,22 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
             while (rs.next()) {
                 int id = rs.getInt("id");
                 var command = commandPolicy.authorize(rs.getString("command"));
-                // Claim first: the UPDATE only succeeds once, so overlapping polls never run a command twice.
-                if (claimCommand(conn, id)) {
-                    if (command.isEmpty()) {
+                if (command.isEmpty()) {
+                    if (claimCommand(conn, id)) {
                         plugin.getLogger().warning("Rejected web queue entry #" + id);
-                        continue;
                     }
-                    String acceptedCommand = command.get();
+                    continue;
+                }
+                if (!inFlightCommands.add(id)) {
+                    continue;
+                }
+                String acceptedCommand = command.get();
+                try {
                     Bukkit.getScheduler().runTask(plugin, () -> {
-                        if (!isEnabled()) return;
+                        if (!isEnabled()) {
+                            inFlightCommands.remove(id);
+                            return;
+                        }
                         try {
                             if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), acceptedCommand)) {
                                 plugin.getLogger().warning("Unable to dispatch web queue entry #" + id);
@@ -368,11 +402,31 @@ public class WebBridgeModule extends CrystalModule implements CommandExecutor {
                             plugin.getLogger().warning("Dispatch failed for web queue entry #" + id
                                     + " (" + exception.getClass().getSimpleName() + ")");
                         }
+                        markExecuted(id);
                     });
+                } catch (IllegalPluginAccessException e) {
+                    inFlightCommands.remove(id);
                 }
             }
         } catch (SQLException e) {
             plugin.getLogger().log(Level.WARNING, "Error querying command queue", e);
+        }
+    }
+
+    private void markExecuted(int id) {
+        Runnable persist = () -> {
+            try (Connection conn = databaseModule.getConnection()) {
+                claimCommand(conn, id);
+            } catch (SQLException e) {
+                plugin.getLogger().log(Level.WARNING, "Failed to mark web queue entry #" + id + " as executed", e);
+            } finally {
+                inFlightCommands.remove(id);
+            }
+        };
+        try {
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, persist);
+        } catch (IllegalPluginAccessException e) {
+            persist.run();
         }
     }
 

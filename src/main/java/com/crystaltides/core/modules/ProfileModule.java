@@ -11,6 +11,7 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.entity.Player;
+import org.bukkit.scheduler.BukkitTask;
 import redis.clients.jedis.Jedis;
 
 import java.sql.Connection;
@@ -28,6 +29,7 @@ public class ProfileModule extends CrystalModule {
     private final Map<UUID, CrystalProfile> profiles = new ConcurrentHashMap<>();
     private DatabaseModule databaseModule;
     private RedisModule redisModule;
+    private BukkitTask redisSyncTask;
 
     public ProfileModule(CrystalCore plugin) {
         super(plugin, "Profiles");
@@ -44,7 +46,7 @@ public class ProfileModule extends CrystalModule {
         }
         
         // Push stats to Redis every 60 seconds
-        plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () -> {
+        this.redisSyncTask = plugin.getServer().getScheduler().runTaskTimerAsynchronously(plugin, () -> {
             for (CrystalProfile profile : profiles.values()) {
                 pushToRedis(profile);
             }
@@ -53,6 +55,10 @@ public class ProfileModule extends CrystalModule {
 
     @Override
     public void onDisable() {
+        if (redisSyncTask != null) {
+            redisSyncTask.cancel();
+            redisSyncTask = null;
+        }
         // Save all online profiles
         for (CrystalProfile profile : profiles.values()) {
             saveProfile(profile);
@@ -208,14 +214,22 @@ public class ProfileModule extends CrystalModule {
      * Reads again the link and balance of every online player: a link change can affect the previous
      * account of the user too. Synchronized so that the last change is also the last one shown.
      */
-    synchronized void refreshLinks() {
+    public synchronized void refreshLinks() {
+        if (databaseModule == null) return;
         try (Connection conn = databaseModule.getConnection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT discord_id, web_user_id, gacha_balance FROM linked_accounts WHERE minecraft_uuid = ?")) {
             for (CrystalProfile profile : profiles.values()) {
                 ps.setString(1, profile.getUuid().toString());
                 try (ResultSet row = ps.executeQuery()) {
-                    if (row.next()) applyLink(profile, row);
+                    if (row.next()) {
+                        applyLink(profile, row);
+                    } else {
+                        profile.setDiscordId(null);
+                        profile.setWebUserId(null);
+                        profile.setLinked(false);
+                        profile.setKillucoins(0L);
+                    }
                 }
             }
         } catch (SQLException e) {

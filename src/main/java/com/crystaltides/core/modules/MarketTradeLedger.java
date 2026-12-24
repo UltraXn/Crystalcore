@@ -83,7 +83,9 @@ final class MarketTradeLedger {
         if (webUserId == null && discordId == null) return Reservation.NOT_LINKED;
         if (findPending(conn, trade.account()) != null) return Reservation.PENDING;
         boolean purchase = trade.delta() < 0;
-        if (purchase && balance + trade.delta() < 0) return Reservation.INSUFFICIENT_FUNDS;
+        if (purchase && (balance < 0 || trade.delta() == Long.MIN_VALUE || balance < -trade.delta())) {
+            return Reservation.INSUFFICIENT_FUNDS;
+        }
         if (!purchase && balance > MAX_BALANCE - trade.delta()) return Reservation.BALANCE_LIMIT;
         LinkedBalance.update(conn, "INSERT INTO market_trades (trade_id, minecraft_uuid, web_user_id, discord_id, "
                 + "item_id, side, units, kc_delta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6))",

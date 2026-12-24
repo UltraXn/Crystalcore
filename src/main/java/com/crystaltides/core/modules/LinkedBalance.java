@@ -156,7 +156,28 @@ final class LinkedBalance {
         update(conn, "DELETE FROM web_balance_handoffs WHERE web_user_id = ? AND NOT include_profile", webUserId);
     }
 
-    private static String mergeTiers(String first, String second) {
+    /**
+     * Merges newly discovered unlocked tiers into {@code linked_accounts.unlocked_tiers} inside a
+     * row-locking transaction so concurrent {@link #linkWeb} transfers cannot be overwritten.
+     *
+     * @return the updated JSON tier list, or {@code null} when nothing changed or no row exists.
+     */
+    String addUnlockedTiers(UUID minecraftUuid, Set<String> discoveredTiers) throws SQLException {
+        if (discoveredTiers == null || discoveredTiers.isEmpty()) return null;
+        String incoming = mergeTiers(null, String.join(",", discoveredTiers));
+        if (incoming == null) return null;
+        return transaction(conn -> {
+            Account account = lock(conn, "WHERE minecraft_uuid = ? FOR UPDATE", minecraftUuid.toString());
+            if (account == null) return null;
+            String merged = mergeTiers(account.unlockedTiers(), incoming);
+            if (merged == null || merged.equals(account.unlockedTiers())) return null;
+            update(conn, "UPDATE linked_accounts SET unlocked_tiers = ? WHERE minecraft_uuid = ?",
+                    merged, minecraftUuid.toString());
+            return merged;
+        });
+    }
+
+    static String mergeTiers(String first, String second) {
         Set<String> tiers = new LinkedHashSet<>();
         for (String raw : new String[] {first, second}) {
             if (raw == null) continue;

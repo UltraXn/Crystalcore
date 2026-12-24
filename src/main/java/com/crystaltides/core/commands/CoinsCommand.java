@@ -67,6 +67,8 @@ public class CoinsCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        return args.length == 1 && !"saldo".equals(command.getName()) ? List.of("todo") : List.of();
+        if (args.length != 1 || "saldo".equals(command.getName())) return List.of();
+        boolean english = Locale.ENGLISH.getLanguage().equalsIgnoreCase(plugin.getPlayerLanguage(sender));
+        return english ? List.of("all") : List.of("todo");
     }
 }
