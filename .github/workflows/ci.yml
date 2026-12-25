@@ -27,7 +27,7 @@ jobs:
       CT_TEST_JDBC: jdbc:mysql://127.0.0.1:3306/crystalcore_test?user=root&useSSL=false&allowPublicKeyRetrieval=true
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
